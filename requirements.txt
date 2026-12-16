@@ -1,0 +1,5 @@
+wxPython
+requests
+bibtexparser
+pypdf
+pytest
