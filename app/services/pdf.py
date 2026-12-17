@@ -3,11 +3,14 @@
 1. Read the text of the first pages and look for a DOI.
 2. If there is one, fetch the full metadata from Crossref.
 3. Otherwise use the title/author stored inside the PDF, and finally the
-   file name as the title.
+   file name as the title. A year (19xx/20xx) on the first page becomes
+   the date.
 """
 
 from __future__ import annotations
 
+import datetime
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +34,12 @@ STEP_SEARCH = "Searching DOI"
 STEP_FETCH = "Fetching metadata"
 STEP_SAVE = "Saving"
 STEPS = (STEP_READ, STEP_SEARCH, STEP_FETCH, STEP_SAVE)
+# Shown instead of a tick when a step could not do its job.
+STEP_NO_DOI = "No DOI found"
+STEP_OWN_INFO = "Used PDF's own info"
+
+# A whole word 1900-2099, e.g. "2015" but not the "2015" in "12015".
+YEAR_PATTERN = re.compile(r"\b(19|20)\d{2}\b")
 
 StepCallback = Callable[[str], None]
 
@@ -114,6 +123,7 @@ def import_pdf(path: str, on_step: StepCallback | None = None) -> PdfImportResul
             pass
     item = item_from_pdf_metadata(reader, path)
     item.doi = doi
+    item.date = find_year(read_first_pages_text(reader, pages=1))
     return PdfImportResult(item, path, found_doi=doi)
 
 
@@ -147,6 +157,18 @@ def item_from_pdf_metadata(reader: PdfReader, path: str) -> Item:
     # Most PDFs people collect are papers, so "journal article" is the best
     # default; the user can change the type afterwards.
     return Item(item_type="journalArticle", title=title, creators=parse_authors(author))
+
+
+def find_year(text: str) -> str:
+    """Return the first year 1900..this year in the text, or "".
+
+    Years in the future are skipped: they are more likely page or
+    report numbers than a publication date.
+    """
+    for match in YEAR_PATTERN.finditer(text):
+        if int(match.group(0)) <= datetime.date.today().year:
+            return match.group(0)
+    return ""
 
 
 def parse_authors(author_field: str) -> list[Creator]:

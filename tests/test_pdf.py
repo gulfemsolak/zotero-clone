@@ -135,3 +135,26 @@ def test_copy_to_attachments_creates_folder_and_avoids_clashes(tmp_path):
     assert Path(first) == folder / "paper.pdf"
     assert Path(second) == folder / "paper_1.pdf"
     assert Path(second).read_bytes() == b"%PDF-1.4 test"
+
+
+def test_no_doi_takes_year_from_first_page(tmp_path, fake_fetch):
+    fake_fetch(result=None)
+    path = make_pdf(tmp_path / "paper.pdf",
+                    ["Proceedings of ICML 2019, pages 12015-12030", "Received 1987"])
+
+    result = pdf.import_pdf(path)
+
+    assert result.item.date == "2019"
+
+
+def test_no_year_on_first_page_leaves_date_empty(tmp_path, fake_fetch):
+    fake_fetch(result=None)
+    path = make_pdf(tmp_path / "paper.pdf", ["no year here", "Published 2001"])
+
+    assert pdf.import_pdf(path).item.date == ""
+
+
+def test_find_year_skips_non_years_and_future_years():
+    assert pdf.find_year("Report 3021, pages 12015-12030, (c) 1998 ACM") == "1998"
+    assert pdf.find_year("To appear in 2099. Draft of 2024.") == "2024"
+    assert pdf.find_year("1899 and 2150") == ""

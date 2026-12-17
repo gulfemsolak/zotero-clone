@@ -13,8 +13,8 @@ from typing import Callable
 import wx
 
 from app.services.pdf import (
-    STEP_SAVE, STEPS, PdfAddOutcome, PdfImportError, PdfImportResult, import_pdf,
-    save_imported_pdf)
+    STEP_FETCH, STEP_NO_DOI, STEP_OWN_INFO, STEP_SAVE, STEP_SEARCH, STEPS, PdfAddOutcome,
+    PdfImportError, PdfImportResult, import_pdf, save_imported_pdf)
 from app.ui.task5.formatting import BORDER, OK_COLOUR
 
 
@@ -126,14 +126,18 @@ class PdfImportDialog(wx.Dialog):
             self._set_step_state(position, state)
         self.Layout()
 
-    def _mark_all_done(self) -> None:
-        for position in range(len(STEPS)):
-            self._set_step_state(position, "done")
+    def _show_finished_steps(self, result: PdfImportResult) -> None:
+        for position, (text, state) in enumerate(finished_checklist(result)):
+            self._set_step_state(position, state, text)
+        self.Layout()
 
-    def _set_step_state(self, position: int, state: str) -> None:
+    def _set_step_state(self, position: int, state: str, text: str = "") -> None:
+        """state: "done" (green tick), "skipped" (grey dash), "current" or "todo"."""
         mark, label = self.step_marks[position], self.step_labels[position]
-        mark.SetLabelText({"done": "✔", "current": "→", "todo": ""}[state])
-        mark.SetForegroundColour(OK_COLOUR if state == "done" else label.GetForegroundColour())
+        label.SetLabelText(text or STEPS[position])
+        mark.SetLabelText({"done": "✔", "skipped": "–", "current": "→", "todo": ""}[state])
+        colour = {"done": OK_COLOUR, "skipped": wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT)}
+        mark.SetForegroundColour(colour.get(state, label.GetForegroundColour()))
         font = label.GetFont()
         font.SetWeight(wx.FONTWEIGHT_BOLD if state == "current" else wx.FONTWEIGHT_NORMAL)
         label.SetFont(font)
@@ -152,7 +156,7 @@ class PdfImportDialog(wx.Dialog):
             self.added_count += 1
         else:
             self.existing_count += 1
-        self._mark_all_done()
+        self._show_finished_steps(result)
         self.gauge.SetValue(self.added_count + self.existing_count + len(self.failed))
 
     def _record_failure(self, path: str) -> None:
@@ -165,7 +169,7 @@ class PdfImportDialog(wx.Dialog):
         if not self:
             return
         self._running = False
-        self._mark_all_done()
+        # The checklist keeps showing how the last file went.
         self.file_label.SetLabelText("Done")
         self.summary.SetLabelText(summary_text(self.added_count, self.existing_count, self.failed))
         self.gauge.SetValue(len(self.paths))
@@ -179,6 +183,20 @@ class PdfImportDialog(wx.Dialog):
             event.Veto()
             return
         self.EndModal(wx.ID_CLOSE)
+
+
+def finished_checklist(result: PdfImportResult) -> list[tuple[str, str]]:
+    """(text, state) for each step after a PDF was imported and saved.
+
+    Steps that could not do their job are "skipped" with an honest text
+    instead of a green tick: no DOI in the PDF, or no Crossref metadata.
+    """
+    checklist = [(step, "done") for step in STEPS]
+    if not result.found_doi:
+        checklist[STEPS.index(STEP_SEARCH)] = (STEP_NO_DOI, "skipped")
+    if not result.used_crossref:
+        checklist[STEPS.index(STEP_FETCH)] = (STEP_OWN_INFO, "skipped")
+    return checklist
 
 
 def summary_text(added: int, existing: int, failed: list[str]) -> str:
