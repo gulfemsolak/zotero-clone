@@ -15,7 +15,8 @@ import wx
 from app.db import fake_repository as repo
 from app.models import Creator, Item
 from app.ui.task5 import (
-    PdfDropTarget, add_item_by_identifier, import_pdfs_with_progress, show_duplicates)
+    PdfDropTarget, add_item_by_identifier, import_pdfs_with_progress, open_item_pdf,
+    show_duplicates)
 from app.ui.task5.formatting import BORDER, TYPE_LABELS, format_authors
 
 TEST_IDENTIFIERS = """\
@@ -32,6 +33,8 @@ Identifiers to try (select and copy):
 
 0-262-03561-8
   same book as ISBN-10
+
+Double-click a row to open its PDF.
 """
 
 def seed_demo_library() -> None:
@@ -56,6 +59,8 @@ class DemoFrame(wx.Frame):
         for column, (title, width) in enumerate(
                 (("ID", 40), ("Type", 105), ("Title", 290), ("Authors", 170), ("Year", 50))):
             self.item_list.InsertColumn(column, title, width=width)
+        # Double-click (or Return) on a row opens that item's PDF.
+        self.item_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.on_open_pdf)
 
         buttons = wx.BoxSizer(wx.VERTICAL)
         for label, art, handler in (
@@ -127,6 +132,10 @@ class DemoFrame(wx.Frame):
             if dialog.ShowModal() == wx.ID_OK:
                 # Same code path as drag and drop.
                 import_pdfs_with_progress(self, repo, dialog.GetPaths(), on_added=self.refresh)
+
+    def on_open_pdf(self, event: wx.ListEvent) -> None:
+        item_id = int(self.item_list.GetItemText(event.GetIndex(), 0))
+        open_item_pdf(self, repo, item_id)
 
     def on_find_duplicates(self, event: wx.CommandEvent) -> None:
         if show_duplicates(self, repo):

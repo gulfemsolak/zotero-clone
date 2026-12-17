@@ -78,7 +78,7 @@ zotero-clone/
 | 2 | Main window: 3-pane layout, item edit form | `app/ui/` (main window, item form), `app/main.py` | |
 | 3 | Collections, tags, notes, search and filtering | `app/ui/` (collection tree, tag, note and search widgets), `app/services/search.py` if needed | |
 | 4 | Bibliography (APA, IEEE), BibTeX import/export | `app/services/bibliography.py`, `app/services/bibtex.py` | |
-| 5 | DOI/ISBN metadata fetch, PDF attachments and metadata extraction, duplicate detection | `app/services/identifiers.py`, `app/services/metadata.py`, `app/services/pdf.py`, `app/services/duplicates.py`, `app/ui/task5/` | |
+| 5 | DOI/ISBN metadata fetch, PDF attachments and metadata extraction, open an item's PDF, duplicate detection | `app/services/identifiers.py`, `app/services/metadata.py`, `app/services/pdf.py`, `app/services/attachments.py`, `app/services/duplicates.py`, `app/ui/task5/` | |
 
 Tasks 2 and 3 both work in `app/ui/`: use separate files (e.g. `main_window.py`, `item_form.py` for Task 2; `collection_tree.py`, `notes_panel.py` for Task 3).
 
@@ -115,12 +115,14 @@ new_id = add_item_by_identifier(self, repo)
 self.item_list.SetDropTarget(PdfDropTarget(self, repo, on_added=self.refresh))
 import_pdfs_with_progress(self, repo, paths, on_added=self.refresh)
 merged = show_duplicates(self, repo)
+open_item_pdf(self, repo, item_id)
 ```
 
 - `add_item_by_identifier` opens the "Add Item by Identifier" dialog, fetches metadata for a DOI or ISBN, and returns the new item's id (or `None` if cancelled).
 - `PdfDropTarget` lets the user drop PDFs onto the item list; each one becomes an item with the PDF attached, and `on_added` refreshes the list.
 - `import_pdfs_with_progress` does the same for paths chosen in a file dialog (e.g. a File → Import PDF… menu item), showing a progress checklist.
 - `show_duplicates` opens the duplicates dialog where the user can merge items, and returns how many merges were made, so the list only needs refreshing if it is above 0.
+- `open_item_pdf` opens the item's PDF in the system's viewer (call it on item double-click or from an "Open PDF" menu item); it asks which one if there are several and shows a message if there is none or the file is missing.
 
 ## 8. Team rules
 
