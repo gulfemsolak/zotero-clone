@@ -98,12 +98,13 @@ class DuplicatesDialog(wx.Dialog):
         left.Add(wx.StaticText(self, label="Duplicate groups"), 0, wx.BOTTOM, BORDER // 2)
         left.Add(self.group_list, 1, wx.EXPAND)
 
-        body = wx.BoxSizer()
-        body.Add(left, 0, wx.EXPAND | wx.RIGHT, BORDER)
-        body.Add(right, 1, wx.EXPAND)
+        # Everything except the message and Close, so reload() can hide it.
+        self.body = wx.BoxSizer()
+        self.body.Add(left, 0, wx.EXPAND | wx.RIGHT, BORDER)
+        self.body.Add(right, 1, wx.EXPAND)
         main = wx.BoxSizer(wx.VERTICAL)
         main.Add(self.empty_label, 0, wx.ALL, BORDER)
-        main.Add(body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, BORDER)
+        main.Add(self.body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, BORDER)
         main.Add(self.CreateButtonSizer(wx.CLOSE), 0, wx.EXPAND | wx.ALL, BORDER)
         self.SetSizer(main)
         self.Bind(wx.EVT_BUTTON, lambda event: self.EndModal(wx.ID_CLOSE), id=wx.ID_CLOSE)
@@ -120,15 +121,17 @@ class DuplicatesDialog(wx.Dialog):
         """Search the library again and show the groups."""
         self.groups = find_all_duplicates(self.repo)
         self.group_list.Set([f"{group[0].title}  ({len(group)} items)" for group in self.groups])
-        has_groups = bool(self.groups)
-        self.empty_label.Show(not has_groups)
-        for widget in (self.table, self.keep_choice, self.merge_button):
-            widget.Enable(has_groups)
-        if has_groups:
-            self.group_list.SetSelection(min(select, len(self.groups) - 1))
-        else:
-            self.keep_choice.SetItemLabel(0, "Item A")
-            self.keep_choice.SetItemLabel(1, "Item B")
+        if not self.groups:
+            # Nothing to compare: show only the message and Close, in a
+            # small dialog, instead of empty list and table panes.
+            self.body.ShowItems(False)
+            self.empty_label.Show()
+            self.SetMinSize(wx.DefaultSize)
+            self.Fit()
+            return
+        self.body.ShowItems(True)
+        self.empty_label.Hide()
+        self.group_list.SetSelection(min(select, len(self.groups) - 1))
         self.show_group()
         self.Layout()
 
