@@ -1,0 +1,109 @@
+"""Shared look and text formatting for the Task 5 dialogs.
+
+Only presentation helpers live here (labels, colours, short strings); no
+fetching, parsing or database logic.
+"""
+
+from __future__ import annotations
+
+import re
+
+import wx
+
+from app.models import Item
+
+BORDER = 10  # one spacing value everywhere keeps the dialogs consistent
+
+TYPE_LABELS = {
+    "journalArticle": "Journal Article",
+    "book": "Book",
+    "webpage": "Web Page",
+    "thesis": "Thesis",
+}
+# Muted colours that stay readable with white text in light and dark mode.
+TYPE_COLOURS = {
+    "journalArticle": wx.Colour(52, 101, 164),
+    "book": wx.Colour(78, 140, 60),
+    "webpage": wx.Colour(196, 120, 20),
+    "thesis": wx.Colour(117, 80, 123),
+}
+
+OK_COLOUR = wx.Colour(46, 125, 50)
+ERROR_COLOUR = wx.Colour(198, 40, 40)
+WARNING_BACKGROUND = wx.Colour(255, 243, 196)
+# The warning background is always light, so its text must always be dark,
+# even when the system uses dark mode.
+WARNING_TEXT = wx.Colour(80, 60, 0)
+DIFFERENT_BACKGROUND = wx.Colour(255, 236, 179)
+
+
+def format_authors(item: Item, limit: int = 3) -> str:
+    """'LeCun, Bengio & Hinton', or 'Harris, Millman, van der Walt et al.'"""
+    names = [c.last_name for c in item.creators if c.role == "author"] or [
+        c.last_name for c in item.creators
+    ]
+    if not names:
+        return "No authors"
+    if len(names) > limit:
+        return ", ".join(names[:limit]) + " et al."
+    if len(names) == 1:
+        return names[0]
+    return ", ".join(names[:-1]) + " & " + names[-1]
+
+
+def format_source(item: Item) -> str:
+    """Journal (or publisher for books) and year, e.g. 'Nature · 2015'."""
+    source = item.publication or item.publisher or item.university
+    # Dates come as "2015-05-27", "2016-06" or "3 January 2017"; show the year.
+    match = re.search(r"\b\d{4}\b", item.date)
+    year = match.group(0) if match else item.date
+    return " · ".join(part for part in (source, year) if part)
+
+
+def format_identifier(item: Item) -> str:
+    """'DOI 10.1038/...' or 'ISBN 978...' or ''."""
+    if item.doi:
+        return f"DOI {item.doi}"
+    if item.isbn:
+        return f"ISBN {item.isbn}"
+    return ""
+
+
+def make_badge(parent: wx.Window, item_type: str) -> wx.Panel:
+    """A small coloured label showing the item type."""
+    badge = wx.Panel(parent)
+    badge.SetBackgroundColour(TYPE_COLOURS.get(item_type, wx.Colour(100, 100, 100)))
+    label = wx.StaticText(badge, label=TYPE_LABELS.get(item_type, item_type))
+    label.SetForegroundColour(wx.WHITE)
+    label.SetFont(label.GetFont().Smaller().Bold())
+    sizer = wx.BoxSizer()
+    sizer.Add(label, 0, wx.ALL, 4)
+    badge.SetSizer(sizer)
+    return badge
+
+
+def set_badge(badge: wx.Panel, item_type: str) -> None:
+    """Change an existing badge to another item type."""
+    badge.SetBackgroundColour(TYPE_COLOURS.get(item_type, wx.Colour(100, 100, 100)))
+    label = badge.GetChildren()[0]
+    label.SetLabelText(TYPE_LABELS.get(item_type, item_type))
+    badge.Layout()
+    badge.Refresh()
+
+
+def make_warning_bar(parent: wx.Window) -> tuple[wx.Panel, wx.StaticText]:
+    """A yellow bar with a warning sign; returns (bar, the text label to fill)."""
+    bar = wx.Panel(parent)
+    bar.SetBackgroundColour(WARNING_BACKGROUND)
+    # A text symbol in the dark warning colour: the system warning icon is
+    # yellow on macOS and would vanish on the yellow background.
+    symbol = wx.StaticText(bar, label="⚠")
+    symbol.SetFont(symbol.GetFont().Larger())
+    text = wx.StaticText(bar)
+    for label in (symbol, text):
+        label.SetForegroundColour(WARNING_TEXT)
+    row = wx.BoxSizer()
+    row.Add(symbol, 0, wx.ALL | wx.ALIGN_CENTER, 6)
+    row.Add(text, 1, wx.ALL | wx.ALIGN_CENTER, 6)
+    bar.SetSizer(row)
+    return bar, text

@@ -67,12 +67,22 @@ def add_pdf_to_library(
     """
     report = on_step or (lambda step: None)
     result = import_pdf(path, report)
-
     report(STEP_SAVE)
+    return save_imported_pdf(result, repo, folder)
+
+
+def save_imported_pdf(
+    result: PdfImportResult, repo, folder: Path = ATTACHMENTS_DIR
+) -> PdfAddOutcome:
+    """Save an imported PDF's item and attachment, unless it is a duplicate.
+
+    Kept separate from import_pdf so a dialog can read and fetch in a
+    background thread, but use the database only from the main thread.
+    """
     existing = find_duplicate(result.item, repo)
     if existing:
         return PdfAddOutcome(existing, added=False)
-    stored_path = copy_to_attachments(path, folder)
+    stored_path = copy_to_attachments(result.source_path, folder)
     item_id = repo.add_item(result.item)
     repo.add_attachment(Attachment(item_id, stored_path, title="Full Text PDF"))
     return PdfAddOutcome(result.item, added=True)
