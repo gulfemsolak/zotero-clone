@@ -125,3 +125,33 @@ def test_add_pdf_duplicate_saves_and_copies_nothing(tmp_path, monkeypatch):
 def test_title_similarity_threshold_is_ninety_percent():
     assert duplicates.TITLE_SIMILARITY == 0.9
     assert duplicates.normalize_title("  Deep-Learning:  A Review! ") == "deeplearning a review"
+
+
+def test_doi_in_url_matches_stored_doi_without_changing_the_item():
+    # Different title and no year/author, so only the DOI in the URL can match.
+    item = Item("journalArticle", "Some other title",
+                url="https://doi.org/10.1038/NATURE14539")
+
+    found = find_duplicate(item, repo)
+
+    assert found.title == "Deep Learning"
+    assert item.doi == "" and item.url == "https://doi.org/10.1038/NATURE14539"
+
+
+def test_doi_in_url_against_a_different_doi_is_not_duplicate():
+    a = article("Deep Learning", year="2015", doi="10.5555/a")
+    b = Item("journalArticle", "Deep Learning", date="2015", url="https://dx.doi.org/10.5555/b")
+    assert not is_duplicate(a, b)
+
+
+def test_stored_item_with_doi_only_in_url_is_found():
+    stored_id = repo.add_item(Item("journalArticle", "Paper A", url="doi.org/10.5555/abc"))
+
+    found = find_duplicate(article("Unrelated", doi="10.5555/ABC"), repo)
+
+    assert found.id == stored_id
+    assert repo.get_item(stored_id).doi == ""
+
+
+def test_ordinary_url_is_not_treated_as_doi():
+    assert duplicates.doi_for_comparison(Item("webpage", "x", url="https://numpy.org")) == ""

@@ -1,7 +1,8 @@
 """Find and merge duplicate items.
 
 Rules, from strongest to weakest:
-1. Same DOI or same ISBN: duplicate.
+1. Same DOI or same ISBN: duplicate. An item without a DOI whose URL is a
+   DOI link (https://doi.org/10...) counts as having that DOI.
 2. Both have a DOI (or both an ISBN) but different ones: NOT a duplicate,
    e.g. two editions of a book with similar titles.
 3. Otherwise: titles at least 90% similar AND (same year OR same first
@@ -18,7 +19,7 @@ from dataclasses import fields
 from difflib import SequenceMatcher
 
 from app.models import Item
-from app.services.identifiers import normalize_isbn
+from app.services.identifiers import normalize_doi, normalize_isbn
 
 TITLE_SIMILARITY = 0.9
 
@@ -36,8 +37,9 @@ def title_similarity(a: str, b: str) -> float:
 
 def is_duplicate(a: Item, b: Item) -> bool:
     """Apply the three rules from the module docstring to two items."""
-    if a.doi and b.doi:
-        return a.doi.strip().lower() == b.doi.strip().lower()
+    doi_a, doi_b = doi_for_comparison(a), doi_for_comparison(b)
+    if doi_a and doi_b:
+        return doi_a == doi_b
     isbn_a, isbn_b = _clean_isbn(a.isbn), _clean_isbn(b.isbn)
     if isbn_a and isbn_b:
         return isbn_a == isbn_b
@@ -54,8 +56,9 @@ def find_duplicate(item: Item, repo) -> Item | None:
     Call this before repo.add_item(item).
     """
     # The repository can look identifiers up directly, which is the quick case.
-    if item.doi:
-        match = repo.find_by_doi(item.doi)
+    doi = doi_for_comparison(item)
+    if doi:
+        match = repo.find_by_doi(doi)
         if match and match.id != item.id:
             return match
     if item.isbn:
@@ -116,6 +119,14 @@ def merge_items(keep_id: int, remove_id: int, repo) -> Item:
     repo.update_item(keep)
     repo.delete_item(remove_id)
     return keep
+
+
+def doi_for_comparison(item: Item) -> str:
+    """The item's DOI, else the DOI in its URL, lowercase; "" if neither.
+
+    Only used to compare items: the stored item is not changed.
+    """
+    return item.doi.strip().lower() or normalize_doi(item.url)
 
 
 def _clean_isbn(isbn: str) -> str:
