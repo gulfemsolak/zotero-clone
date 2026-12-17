@@ -124,6 +124,33 @@ open_item_pdf(self, repo, item_id)
 - `show_duplicates` opens the duplicates dialog where the user can merge items, and returns how many merges were made, so the list only needs refreshing if it is above 0.
 - `open_item_pdf` opens the item's PDF in the system's viewer (call it on item double-click or from an "Open PDF" menu item); it asks which one if there are several and shows a message if there is none or the file is missing.
 
+### Task 3 integration (for Task 2)
+
+Wire the left sidebar and the right notes/tags/collections pane into `app/ui/main_window.py`:
+
+```python
+from app.ui.collection_tree import CollectionSidebarPanel
+from app.ui.notes_panel import NotesPanel
+
+self.sidebar = CollectionSidebarPanel(left_pane, repo, on_items_changed=self.update_item_list)
+self.notes_panel = NotesPanel(
+    right_pane,
+    repo,
+    on_tags_changed=self.sidebar.refresh_tags,
+    on_collections_changed=self.sidebar.refresh,
+)
+self.notes_panel.set_item(selected_item)
+self.sidebar.refresh()
+self.notes_panel.refresh_collections()
+self.notes_panel.save_pending_note()
+```
+
+- `CollectionSidebarPanel` provides search, item-type filtering, the nested collection tree (`My Library`, `Unfiled Items`, `Trash`), context menus, and the tag selector; it calls `on_items_changed(items, in_trash)` whenever the active filter changes.
+- `NotesPanel` is a tabbed `wx.Panel` (`Notes`, `Tags`, `Collections`) that can be placed inside the right-pane `wx.Notebook` alongside the `Info` tab; `on_tags_changed` and `on_collections_changed` keep the sidebar counts in sync.
+- `set_item(selected_item)` loads the selected item's notes, tags, and collection memberships (pass `None` when no item is selected) and auto-saves any unsaved note edits before switching.
+- `sidebar.refresh()` and `notes_panel.refresh_collections()` should be called after adding, editing, deleting, or restoring items in the main window; call `save_pending_note()` before closing the app.
+- Standalone previews: `python -m app.ui.collection_tree` and `python -m app.ui.notes_panel`.
+
 ## 8. Team rules
 
 We push directly to `main`, so these rules keep `main` working.
