@@ -12,6 +12,7 @@ from app.ui.task5.formatting import (
     format_authors,
     format_identifier,
     format_source,
+    format_type_note,
     make_badge,
     set_badge,
 )
@@ -27,6 +28,11 @@ class PreviewCard(wx.Panel):
         super().__init__(parent, style=wx.BORDER_THEME)
         self.cover = wx.StaticBitmap(self)
         self.badge = make_badge(self, "journalArticle")
+        # Grey note next to the badge when the type is only approximate.
+        self.type_note = wx.StaticText(self)
+        self.type_note.SetForegroundColour(
+            wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+        self.type_note.SetFont(self.type_note.GetFont().Smaller())
         self.title = wx.StaticText(self)
         self.title.SetFont(self.title.GetFont().Larger().Bold())
         self.authors = wx.StaticText(self)
@@ -38,7 +44,10 @@ class PreviewCard(wx.Panel):
 
     def _build_layout(self) -> None:
         text = wx.BoxSizer(wx.VERTICAL)
-        text.Add(self.badge, 0, wx.BOTTOM, BORDER // 2)
+        badge_row = wx.BoxSizer(wx.HORIZONTAL)
+        badge_row.Add(self.badge, 0)
+        badge_row.Add(self.type_note, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, BORDER // 2)
+        text.Add(badge_row, 0, wx.BOTTOM, BORDER // 2)
         text.Add(self.title, 0, wx.EXPAND | wx.BOTTOM, BORDER // 2)
         for label in (self.authors, self.source, self.identifier):
             text.Add(label, 0, wx.BOTTOM, 2)
@@ -57,6 +66,7 @@ class PreviewCard(wx.Panel):
         as a keyboard-shortcut marker and hide it, e.g. in "LeCun & Hinton".
         """
         set_badge(self.badge, item.item_type)
+        self.type_note.SetLabelText(format_type_note(item))
         self.title.SetLabelText(item.title or "(no title)")
         self.title.Wrap(TEXT_WIDTH)
         self.authors.SetLabelText(format_authors(item))

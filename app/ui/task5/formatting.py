@@ -11,6 +11,7 @@ import re
 import wx
 
 from app.models import Item
+from app.services.metadata import approximate_type_name
 
 BORDER = 10  # one spacing value everywhere keeps the dialogs consistent
 
@@ -58,6 +59,15 @@ def format_source(item: Item) -> str:
     match = re.search(r"\b\d{4}\b", item.date)
     year = match.group(0) if match else item.date
     return " · ".join(part for part in (source, year) if part)
+
+
+def format_type_note(item: Item) -> str:
+    """'Conference paper · saved as Journal Article' when the type is only
+    approximate (our item model has fewer types than Crossref), else ''."""
+    real_type = approximate_type_name(item)
+    if not real_type:
+        return ""
+    return f"{real_type} · saved as {TYPE_LABELS.get(item.item_type, item.item_type)}"
 
 
 def format_identifier(item: Item) -> str:

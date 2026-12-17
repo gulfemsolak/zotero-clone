@@ -35,6 +35,10 @@ CROSSREF_TYPES = {
 }
 # These map one-to-one, so there is nothing to remember in "extra".
 EXACT_CROSSREF_TYPES = ("journal-article", "book", "dissertation")
+# Readable names for Crossref types whose own name reads badly; the rest
+# are shown as "book-chapter" -> "Book chapter".
+CROSSREF_TYPE_NAMES = {"proceedings-article": "Conference paper", "posted-content": "Preprint"}
+CROSSREF_TYPE_PREFIX = "Crossref type: "
 
 
 class MetadataError(Exception):
@@ -147,8 +151,19 @@ def item_from_crossref(message: dict) -> Item:
     if item_type == "thesis":
         item.university = _first([i.get("name", "") for i in message.get("institution", [])])
     if crossref_type not in EXACT_CROSSREF_TYPES:
-        item.extra = f"Crossref type: {crossref_type}"
+        item.extra = f"{CROSSREF_TYPE_PREFIX}{crossref_type}"
     return item
+
+
+def approximate_type_name(item: Item) -> str:
+    """The real Crossref type, e.g. "Conference paper", when item_type is only
+    the closest match; "" when the type fits exactly or is not known."""
+    if not item.extra.startswith(CROSSREF_TYPE_PREFIX):
+        return ""
+    crossref_type = item.extra[len(CROSSREF_TYPE_PREFIX):].strip()
+    if not crossref_type:
+        return ""
+    return CROSSREF_TYPE_NAMES.get(crossref_type, crossref_type.replace("-", " ").capitalize())
 
 
 def _crossref_creators(message: dict) -> list[Creator]:

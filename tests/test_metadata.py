@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 import requests
 
+from app.models import Item
 from app.services import metadata
 from app.services.metadata import IdentifierNotFound, InvalidIdentifier, NetworkError
 
@@ -162,3 +163,15 @@ def test_cover_url_and_download(fake_get):
     assert metadata.fetch_cover_image("9780262035613") is None
     fake_get(error=requests.ConnectionError())
     assert metadata.fetch_cover_image("9780262035613") is None
+
+
+def test_approximate_type_name_for_mapped_crossref_types():
+    assert metadata.approximate_type_name(
+        Item("journalArticle", "T", extra="Crossref type: proceedings-article")) == "Conference paper"
+    assert metadata.approximate_type_name(
+        Item("book", "T", extra="Crossref type: book-chapter")) == "Book chapter"
+
+
+def test_approximate_type_name_is_empty_for_exact_or_other_items():
+    assert metadata.approximate_type_name(Item("journalArticle", "T")) == ""
+    assert metadata.approximate_type_name(Item("book", "T", extra="Signed copy")) == ""
