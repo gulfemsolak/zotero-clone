@@ -1,0 +1,140 @@
+"""Create an item from a PDF file, the way Zotero does it.
+
+1. Read the text of the first pages and look for a DOI.
+2. If there is one, fetch the full metadata from Crossref.
+3. Otherwise use the title/author stored inside the PDF, and finally the
+   file name as the title.
+"""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from pypdf import PdfReader
+from pypdf.errors import PyPdfError
+
+from app.models import Creator, Item
+from app.services.identifiers import find_doi_in_text
+from app.services.metadata import MetadataError, fetch_by_doi
+
+ATTACHMENTS_DIR = Path("data") / "attachments"
+PAGES_TO_SEARCH = 2  # the DOI is almost always on the first page or two
+
+# The UI shows these steps as a checklist, in this order.
+STEP_READ = "Reading PDF"
+STEP_SEARCH = "Searching DOI"
+STEP_FETCH = "Fetching metadata"
+STEP_SAVE = "Saving"
+STEPS = (STEP_READ, STEP_SEARCH, STEP_FETCH, STEP_SAVE)
+
+StepCallback = Callable[[str], None]
+
+
+class PdfImportError(Exception):
+    """The file is missing or is not a readable PDF."""
+
+
+@dataclass
+class PdfImportResult:
+    """What we learned from a PDF. The item is not saved yet."""
+
+    item: Item
+    source_path: str
+    found_doi: str = ""  # empty if the PDF had no DOI
+    used_crossref: bool = False
+
+
+def import_pdf(path: str, on_step: StepCallback | None = None) -> PdfImportResult:
+    """Build an unsaved Item for the PDF at `path`.
+
+    on_step(name) is called at the start of each step so a dialog can show
+    progress. It is optional, so tests and scripts can ignore it.
+    """
+    report = on_step or (lambda step: None)
+
+    report(STEP_READ)
+    reader = _open_pdf(path)
+    text = read_first_pages_text(reader)
+
+    report(STEP_SEARCH)
+    doi = find_doi_in_text(text) or ""
+
+    report(STEP_FETCH)
+    if doi:
+        try:
+            item = fetch_by_doi(doi)
+            return PdfImportResult(item, path, found_doi=doi, used_crossref=True)
+        except MetadataError:
+            # Offline or unknown DOI: still create the item from the PDF
+            # itself, so dropping a file never ends with nothing.
+            pass
+    item = item_from_pdf_metadata(reader, path)
+    item.doi = doi
+    return PdfImportResult(item, path, found_doi=doi)
+
+
+def _open_pdf(path: str) -> PdfReader:
+    try:
+        return PdfReader(path)
+    except (PyPdfError, OSError) as error:
+        raise PdfImportError(f"Could not read '{Path(path).name}' as a PDF.") from error
+
+
+def read_first_pages_text(reader: PdfReader, pages: int = PAGES_TO_SEARCH) -> str:
+    """Return the extracted text of the first `pages` pages."""
+    texts = []
+    for page in reader.pages[:pages]:
+        try:
+            texts.append(page.extract_text() or "")
+        except PyPdfError:
+            # A page we cannot decode (e.g. a scanned image) has no usable
+            # text; the other pages or the fallback can still work.
+            continue
+    return "\n".join(texts)
+
+
+def item_from_pdf_metadata(reader: PdfReader, path: str) -> Item:
+    """Build an Item from the PDF's embedded title/author, else the file name."""
+    info = reader.metadata
+    title = (info.title or "").strip() if info else ""
+    author = (info.author or "").strip() if info else ""
+    if not title:
+        title = Path(path).stem.replace("_", " ").strip()
+    # Most PDFs people collect are papers, so "journal article" is the best
+    # default; the user can change the type afterwards.
+    return Item(item_type="journalArticle", title=title, creators=parse_authors(author))
+
+
+def parse_authors(author_field: str) -> list[Creator]:
+    """Split a PDF author field like "Smith, John; Jane Doe" into Creators."""
+    creators = []
+    for name in author_field.split(";"):
+        name = name.strip()
+        if not name:
+            continue
+        if "," in name:  # "Last, First"
+            last, _, first = name.partition(",")
+        else:  # "First Last"
+            first, _, last = name.rpartition(" ")
+        creators.append(Creator(last_name=last.strip(), first_name=first.strip()))
+    return creators
+
+
+def copy_to_attachments(path: str, folder: Path = ATTACHMENTS_DIR) -> str:
+    """Copy the PDF into the attachments folder and return the new path.
+
+    If a file with the same name exists we add _1, _2, ... so that importing
+    two different "paper.pdf" files never overwrites one of them.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    source = Path(path)
+    target = folder / source.name
+    counter = 1
+    while target.exists():
+        target = folder / f"{source.stem}_{counter}{source.suffix}"
+        counter += 1
+    shutil.copy2(source, target)
+    return str(target)
