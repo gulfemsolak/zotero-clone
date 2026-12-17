@@ -1,0 +1,127 @@
+"""Tests for app/services/duplicates.py and pdf.add_pdf_to_library."""
+
+import pytest
+
+from app.db import fake_repository as repo
+from app.models import Attachment, Creator, Item
+from app.services import duplicates, pdf
+from app.services.duplicates import find_all_duplicates, find_duplicate, is_duplicate, merge_items
+from tests.test_pdf import make_pdf
+
+
+@pytest.fixture(autouse=True)
+def sample_library():
+    repo.seed_sample_data()  # 8 items; item 2 is "Deep Learning" with a DOI
+    yield
+    repo.reset()
+
+
+def article(title, year="", author="", doi="", isbn=""):
+    creators = [Creator(author, "")] if author else []
+    return Item("journalArticle", title, creators=creators, date=year, doi=doi, isbn=isbn)
+
+
+def test_same_doi_is_duplicate_ignoring_case():
+    found = find_duplicate(article("Anything", doi="10.1038/NATURE14539"), repo)
+    assert found.title == "Deep Learning"
+
+
+def test_isbn10_matches_stored_isbn13_with_hyphens():
+    # Fluent Python is stored as "978-1-4920-5635-5"; its ISBN-10 is 1492056359.
+    found = find_duplicate(Item("book", "Other title", isbn="1-4920-5635-9"), repo)
+    assert found.title == "Fluent Python"
+
+
+def test_similar_title_and_same_year_is_duplicate():
+    found = find_duplicate(article("Attention is all you need!", year="2017-06-12"), repo)
+    assert found.title == "Attention Is All You Need"
+
+
+def test_similar_title_and_same_first_author_is_duplicate():
+    found = find_duplicate(article("Attention Is All You Need.", author="vaswani"), repo)
+    assert found.title == "Attention Is All You Need"
+
+
+def test_similar_title_alone_is_not_enough():
+    assert find_duplicate(article("Attention Is All You Need", year="1999"), repo) is None
+
+
+def test_different_title_is_not_duplicate():
+    assert find_duplicate(article("Attention Is Not Explanation", year="2017"), repo) is None
+
+
+def test_different_dois_are_never_duplicates():
+    a = article("Deep Learning", year="2015", doi="10.1/a")
+    b = article("Deep Learning", year="2015", doi="10.1/b")
+    assert not is_duplicate(a, b)
+
+
+def test_saved_item_is_not_its_own_duplicate():
+    assert find_duplicate(repo.get_item(2), repo) is None
+
+
+def test_find_all_duplicates_groups_matching_items():
+    repo.add_item(article("Deep learning", year="2015", author="LeCun"))
+    repo.add_item(article("Fluent  Python", year="2022"))
+    repo.add_item(Item("book", "Fluent Python", date="2022", isbn="9781492056355"))
+
+    groups = find_all_duplicates(repo)
+
+    titles = sorted(sorted(i.title for i in group) for group in groups)
+    assert titles == [
+        ["Deep Learning", "Deep learning"],
+        ["Fluent  Python", "Fluent Python", "Fluent Python"],
+    ]
+
+
+def test_merge_fills_empty_fields_unions_tags_and_trashes_other():
+    copy_id = repo.add_item(Item(
+        "journalArticle", "Deep learning", date="2015", abstract="A review.",
+        url="https://doi.org/10.1038/nature14539", tags=["review", "ai"]))
+
+    merged = merge_items(2, copy_id, repo)
+
+    stored = repo.get_item(2)
+    assert stored == merged
+    assert stored.abstract == "A review."  # was empty, filled from the copy
+    assert stored.title == "Deep Learning"  # kept item's own value wins
+    assert stored.volume == "521"
+    assert stored.tags == ["deep learning", "review", "ai"]
+    assert [i.id for i in repo.list_trash()] == [copy_id]
+
+
+def test_merge_unknown_id_raises():
+    with pytest.raises(KeyError):
+        merge_items(2, 999, repo)
+
+
+def test_add_pdf_saves_item_and_attachment(tmp_path, monkeypatch):
+    monkeypatch.setattr(pdf, "fetch_by_doi", lambda doi: article("New Paper", doi=doi))
+    path = make_pdf(tmp_path / "new.pdf", ["doi:10.5555/new.paper"])
+    folder = tmp_path / "attachments"
+    steps = []
+
+    outcome = pdf.add_pdf_to_library(path, repo, steps.append, folder)
+
+    assert outcome.added and outcome.item.id is not None
+    assert steps == list(pdf.STEPS)
+    assert repo.list_attachments(outcome.item.id) == [
+        Attachment(outcome.item.id, str(folder / "new.pdf"), "Full Text PDF", id=2)]
+
+
+def test_add_pdf_duplicate_saves_and_copies_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(pdf, "fetch_by_doi", lambda doi: article("Deep learning", doi=doi))
+    path = make_pdf(tmp_path / "lecun.pdf", ["doi:10.1038/nature14539"])
+    folder = tmp_path / "attachments"
+    before = len(repo.list_items())
+
+    outcome = pdf.add_pdf_to_library(path, repo, folder=folder)
+
+    assert not outcome.added and outcome.item.id == 2
+    assert len(repo.list_items()) == before
+    assert not folder.exists()
+
+
+def test_title_similarity_threshold_is_ninety_percent():
+    assert duplicates.TITLE_SIMILARITY == 0.9
+    assert duplicates.normalize_title("  Deep-Learning:  A Review! ") == "deeplearning a review"

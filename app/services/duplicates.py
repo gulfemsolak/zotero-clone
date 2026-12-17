@@ -1,0 +1,132 @@
+"""Find and merge duplicate items.
+
+Rules, from strongest to weakest:
+1. Same DOI or same ISBN: duplicate.
+2. Both have a DOI (or both an ISBN) but different ones: NOT a duplicate,
+   e.g. two editions of a book with similar titles.
+3. Otherwise: titles at least 90% similar AND (same year OR same first
+   author last name).
+
+`repo` is passed in (see README section 7), so the same code works with the
+fake and the real database.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import fields
+from difflib import SequenceMatcher
+
+from app.models import Item
+from app.services.identifiers import normalize_isbn
+
+TITLE_SIMILARITY = 0.9
+
+
+def normalize_title(title: str) -> str:
+    """Lowercase, drop punctuation and extra spaces: "Deep-Learning!" -> "deeplearning"."""
+    without_punctuation = re.sub(r"[^\w\s]", "", title.lower())
+    return " ".join(without_punctuation.split())
+
+
+def title_similarity(a: str, b: str) -> float:
+    """Return 0.0-1.0; SequenceMatcher tolerates small typos and word changes."""
+    return SequenceMatcher(None, normalize_title(a), normalize_title(b)).ratio()
+
+
+def is_duplicate(a: Item, b: Item) -> bool:
+    """Apply the three rules from the module docstring to two items."""
+    if a.doi and b.doi:
+        return a.doi.strip().lower() == b.doi.strip().lower()
+    isbn_a, isbn_b = _clean_isbn(a.isbn), _clean_isbn(b.isbn)
+    if isbn_a and isbn_b:
+        return isbn_a == isbn_b
+    if title_similarity(a.title, b.title) < TITLE_SIMILARITY:
+        return False
+    same_year = bool(_year(a.date)) and _year(a.date) == _year(b.date)
+    same_author = bool(_first_author(a)) and _first_author(a) == _first_author(b)
+    return same_year or same_author
+
+
+def find_duplicate(item: Item, repo) -> Item | None:
+    """Return an item already in the library that duplicates `item`, or None.
+
+    Call this before repo.add_item(item).
+    """
+    # The repository can look identifiers up directly, which is the quick case.
+    if item.doi:
+        match = repo.find_by_doi(item.doi)
+        if match and match.id != item.id:
+            return match
+    if item.isbn:
+        match = repo.find_by_isbn(item.isbn)
+        if match and match.id != item.id:
+            return match
+    for other in repo.list_items():
+        if other.id != item.id and is_duplicate(item, other):
+            return other
+    return None
+
+
+def find_all_duplicates(repo) -> list[list[Item]]:
+    """Return groups of 2+ items that are duplicates of each other.
+
+    Compares every pair, which is fine for a personal library of a few
+    thousand items and keeps the code easy to follow.
+    """
+    items = repo.list_items()
+    groups = []
+    grouped_ids = set()
+    for index, item in enumerate(items):
+        if item.id in grouped_ids:
+            continue
+        group = [item] + [
+            other for other in items[index + 1:]
+            if other.id not in grouped_ids and is_duplicate(item, other)
+        ]
+        if len(group) > 1:
+            groups.append(group)
+            grouped_ids.update(member.id for member in group)
+    return groups
+
+
+def merge_items(keep_id: int, remove_id: int, repo) -> Item:
+    """Merge two items: fill gaps in the kept one, then trash the other.
+
+    - Every empty text field of the kept item is filled from the other item.
+    - Creators are copied only if the kept item has none.
+    - Tags are combined without repeats.
+    The removed item goes to the trash, so the merge can be undone with
+    "restore". Its notes and attachments stay with it there.
+    Raises KeyError if either id does not exist.
+    """
+    keep = repo.get_item(keep_id)
+    other = repo.get_item(remove_id)
+    if keep is None or other is None:
+        raise KeyError(f"Item {keep_id if keep is None else remove_id} does not exist")
+
+    for field in fields(Item):
+        value = getattr(keep, field.name)
+        if isinstance(value, str) and not value.strip():
+            setattr(keep, field.name, getattr(other, field.name))
+    if not keep.creators:
+        keep.creators = other.creators
+    keep.tags = keep.tags + [tag for tag in other.tags if tag not in keep.tags]
+
+    repo.update_item(keep)
+    repo.delete_item(remove_id)
+    return keep
+
+
+def _clean_isbn(isbn: str) -> str:
+    # Converting ISBN-10 to ISBN-13 lets "0-262-03561-8" match "9780262035613".
+    return normalize_isbn(isbn) or isbn.replace("-", "").replace(" ", "")
+
+
+def _year(date: str) -> str:
+    match = re.search(r"\b(\d{4})\b", date)
+    return match.group(1) if match else ""
+
+
+def _first_author(item: Item) -> str:
+    return item.creators[0].last_name.strip().lower() if item.creators else ""

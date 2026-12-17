@@ -16,10 +16,12 @@ from typing import Callable
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
-from app.models import Creator, Item
+from app.models import Attachment, Creator, Item
+from app.services.duplicates import find_duplicate
 from app.services.identifiers import find_doi_in_text
 from app.services.metadata import MetadataError, fetch_by_doi
 
+# Relative to the folder the app is started from (the project root).
 ATTACHMENTS_DIR = Path("data") / "attachments"
 PAGES_TO_SEARCH = 2  # the DOI is almost always on the first page or two
 
@@ -45,6 +47,35 @@ class PdfImportResult:
     source_path: str
     found_doi: str = ""  # empty if the PDF had no DOI
     used_crossref: bool = False
+
+
+@dataclass
+class PdfAddOutcome:
+    """Result of add_pdf_to_library."""
+
+    item: Item  # the new saved item, or the existing duplicate
+    added: bool  # False means the item was already in the library
+
+
+def add_pdf_to_library(
+    path: str, repo, on_step: StepCallback | None = None, folder: Path = ATTACHMENTS_DIR
+) -> PdfAddOutcome:
+    """Import a PDF and save it as a new item with the PDF attached.
+
+    If the item is already in the library nothing is saved or copied, so a
+    PDF dropped twice does not leave a second copy in the attachments folder.
+    """
+    report = on_step or (lambda step: None)
+    result = import_pdf(path, report)
+
+    report(STEP_SAVE)
+    existing = find_duplicate(result.item, repo)
+    if existing:
+        return PdfAddOutcome(existing, added=False)
+    stored_path = copy_to_attachments(path, folder)
+    item_id = repo.add_item(result.item)
+    repo.add_attachment(Attachment(item_id, stored_path, title="Full Text PDF"))
+    return PdfAddOutcome(result.item, added=True)
 
 
 def import_pdf(path: str, on_step: StepCallback | None = None) -> PdfImportResult:
