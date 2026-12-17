@@ -106,6 +106,22 @@ print([format_apa(i) for i in items])
 
 Services should receive the `repo` module or plain `Item` objects as arguments rather than importing a repository themselves, so the switch stays in one place.
 
+### Task 5 integration (for Task 2)
+
+Each Task 5 feature needs one line in the main window (`from app.ui.task5 import ...`):
+
+```python
+new_id = add_item_by_identifier(self, repo)
+self.item_list.SetDropTarget(PdfDropTarget(self, repo, on_added=self.refresh))
+import_pdfs_with_progress(self, repo, paths, on_added=self.refresh)
+merged = show_duplicates(self, repo)
+```
+
+- `add_item_by_identifier` opens the "Add Item by Identifier" dialog, fetches metadata for a DOI or ISBN, and returns the new item's id (or `None` if cancelled).
+- `PdfDropTarget` lets the user drop PDFs onto the item list; each one becomes an item with the PDF attached, and `on_added` refreshes the list.
+- `import_pdfs_with_progress` does the same for paths chosen in a file dialog (e.g. a File → Import PDF… menu item), showing a progress checklist.
+- `show_duplicates` opens the duplicates dialog where the user can merge items, and returns how many merges were made, so the list only needs refreshing if it is above 0.
+
 ## 8. Team rules
 
 We push directly to `main`, so these rules keep `main` working.
