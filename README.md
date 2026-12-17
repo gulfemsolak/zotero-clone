@@ -139,6 +139,7 @@ self.notes_panel = NotesPanel(
     on_tags_changed=self.sidebar.refresh_tags,
     on_collections_changed=self.sidebar.refresh,
 )
+self.sidebar.on_collections_changed = self.notes_panel.refresh_collections
 self.notes_panel.set_item(selected_item)
 self.sidebar.refresh()
 self.notes_panel.refresh_collections()

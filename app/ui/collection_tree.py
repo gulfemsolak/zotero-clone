@@ -37,10 +37,12 @@ class CollectionSidebarPanel(wx.Panel):
         parent: wx.Window,
         repo: Any,
         on_items_changed: Callable[[list[Item], bool], None] | None = None,
+        on_collections_changed: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.repo = repo
         self.on_items_changed = on_items_changed
+        self.on_collections_changed = on_collections_changed
 
         self._selected_kind: str = "library"  # "library" | "collection" | "unfiled" | "trash"
         self._selected_collection_id: int | None = None
@@ -371,6 +373,10 @@ class CollectionSidebarPanel(wx.Panel):
             self.tag_list.Check(idx, False)
         self.apply_filters()
 
+    def _notify_collections_changed(self) -> None:
+            if self.on_collections_changed is not None:
+                self.on_collections_changed()
+
     def _on_add_collection(self, event: wx.Event) -> None:
         parent_id = (
             self._selected_collection_id
@@ -392,6 +398,7 @@ class CollectionSidebarPanel(wx.Panel):
                 self._selected_kind = "collection"
                 self._selected_collection_id = new_id
                 self.refresh()
+                self._notify_collections_changed()
         dlg.Destroy()
 
     def _on_rename_collection(self, event: wx.Event) -> None:
@@ -407,6 +414,7 @@ class CollectionSidebarPanel(wx.Panel):
             if new_name:
                 self.repo.rename_collection(self._selected_collection_id, new_name)
                 self.refresh()
+                self._notify_collections_changed()
         dlg.Destroy()
 
     def _on_delete_collection(self, event: wx.Event) -> None:
@@ -423,6 +431,7 @@ class CollectionSidebarPanel(wx.Panel):
             self._selected_kind = "library"
             self._selected_collection_id = None
             self.refresh()
+            self._notify_collections_changed()
         confirm.Destroy()
 
     def _on_empty_trash(self, event: wx.Event) -> None:
