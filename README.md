@@ -26,7 +26,7 @@
 
 ## 3. Tech stack
 
-- Python 3.11+
+- Python 3.12
 - wxPython (desktop UI)
 - SQLite via `sqlite3` (database)
 - requests (Crossref and OpenLibrary APIs)
@@ -37,7 +37,7 @@
 ## 4. Setup and run
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python -m app.main                 # start the app
@@ -60,6 +60,7 @@ zotero-clone/
 │   │   └── __init__.py
 │   └── ui/                   # wxPython windows and dialogs (Task 2, Task 3 widgets)
 │       └── __init__.py
+├── scripts/                  # standalone demo scripts per task (e.g. python -m scripts.demo_task5)
 ├── tests/
 │   ├── __init__.py
 │   ├── test_models.py
@@ -77,7 +78,7 @@ zotero-clone/
 | 2 | Main window: 3-pane layout, item edit form | `app/ui/` (main window, item form), `app/main.py` | |
 | 3 | Collections, tags, notes, search and filtering | `app/ui/` (collection tree, tag, note and search widgets), `app/services/search.py` if needed | |
 | 4 | Bibliography (APA, IEEE), BibTeX import/export | `app/services/bibliography.py`, `app/services/bibtex.py` | |
-| 5 | DOI/ISBN metadata fetch, PDF attachments and metadata extraction, duplicate detection | `app/services/metadata.py`, `app/services/pdf.py`, `app/services/duplicates.py` | |
+| 5 | DOI/ISBN metadata fetch, PDF attachments and metadata extraction, duplicate detection | `app/services/identifiers.py`, `app/services/metadata.py`, `app/services/pdf.py`, `app/services/duplicates.py`, `app/ui/task5/` | |
 
 Tasks 2 and 3 both work in `app/ui/`: use separate files (e.g. `main_window.py`, `item_form.py` for Task 2; `collection_tree.py`, `notes_panel.py` for Task 3).
 
