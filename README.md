@@ -75,7 +75,7 @@ zotero-clone/
 | # | Module | Owns | Owner |
 |---|--------|------|-------|
 | 1 | Database layer: SQLite schema, real `repository.py`, trash | `app/db/` | |
-| 2 | Main window: 3-pane layout, item edit form | `app/ui/` (main window, item form), `app/main.py` | |
+| 2 | Main window: 3-pane layout, item edit form | `app/ui/main_window.py`,  `app/ui/item_form.py`, `app/main.py` | |
 | 3 | Collections, tags, notes, search and filtering | `app/ui/` (collection tree, tag, note and search widgets), `app/services/search.py` if needed | |
 | 4 | Bibliography (APA, IEEE), BibTeX import/export | `app/services/bibliography.py`, `app/services/bibtex.py` | |
 | 5 | DOI/ISBN metadata fetch, PDF attachments and metadata extraction, open an item's PDF, duplicate detection | `app/services/identifiers.py`, `app/services/metadata.py`, `app/services/pdf.py`, `app/services/attachments.py`, `app/services/duplicates.py`, `app/ui/task5/` | |
@@ -145,6 +145,12 @@ self.sidebar.refresh()
 self.notes_panel.refresh_collections()
 self.notes_panel.save_pending_note()
 ```
+
+### Task 2 – Main window & item form
+
+- `app/main.py` starts the `wx.App` and opens `MainWindow(repo)`.
+- `app/ui/main_window.py` implements the 3-pane layout (menu bar, toolbar, center item list, context menus, add/delete/restore flow) and wires Task 3 (`CollectionSidebarPanel`, `NotesPanel`) and Task 5 (`add_item_by_identifier`, `PdfDropTarget`, `import_pdfs_with_progress`, `show_duplicates`, `open_item_pdf`).
+- `app/ui/item_form.py` implements `ItemFormPanel` with dynamic fields per item type (`journalArticle`, `book`, `webpage`, `thesis`), creator rows, validation, save, and revert.
 
 - `CollectionSidebarPanel` provides search, item-type filtering, the nested collection tree (`My Library`, `Unfiled Items`, `Trash`), context menus, and the tag selector; it calls `on_items_changed(items, in_trash)` whenever the active filter changes.
 - `NotesPanel` is a tabbed `wx.Panel` (`Notes`, `Tags`, `Collections`) that can be placed inside the right-pane `wx.Notebook` alongside the `Info` tab; `on_tags_changed` and `on_collections_changed` keep the sidebar counts in sync.
