@@ -1,0 +1,72 @@
+{
+  "status": "ok",
+  "message-type": "work",
+  "message": {
+    "type": "proceedings-article",
+    "title": [
+      "Deep Residual Learning for Image Recognition"
+    ],
+    "subtitle": [],
+    "author": [
+      {
+        "given": "Kaiming",
+        "family": "He",
+        "sequence": "first",
+        "role": [
+          {
+            "vocabulary": "crossref",
+            "role": "author"
+          }
+        ]
+      },
+      {
+        "given": "Xiangyu",
+        "family": "Zhang",
+        "sequence": "additional",
+        "role": [
+          {
+            "vocabulary": "crossref",
+            "role": "author"
+          }
+        ]
+      },
+      {
+        "given": "Shaoqing",
+        "family": "Ren",
+        "sequence": "additional",
+        "role": [
+          {
+            "vocabulary": "crossref",
+            "role": "author"
+          }
+        ]
+      },
+      {
+        "given": "Jian",
+        "family": "Sun",
+        "sequence": "additional",
+        "role": [
+          {
+            "vocabulary": "crossref",
+            "role": "author"
+          }
+        ]
+      }
+    ],
+    "container-title": [
+      "2016 IEEE Conference on Computer Vision and Pattern Recognition (CVPR)"
+    ],
+    "page": "770-778",
+    "publisher": "IEEE",
+    "DOI": "10.1109/cvpr.2016.90",
+    "URL": "https://doi.org/10.1109/cvpr.2016.90",
+    "issued": {
+      "date-parts": [
+        [
+          2016,
+          6
+        ]
+      ]
+    }
+  }
+}
