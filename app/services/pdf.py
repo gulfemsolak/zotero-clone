@@ -20,12 +20,11 @@ from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
 from app.models import Attachment, Creator, Item
+from app.services.attachments import ATTACHMENTS_DIR, to_stored_path
 from app.services.duplicates import find_duplicate
 from app.services.identifiers import find_doi_in_text
 from app.services.metadata import MetadataError, fetch_by_doi
 
-# Relative to the folder the app is started from (the project root).
-ATTACHMENTS_DIR = Path("data") / "attachments"
 PAGES_TO_SEARCH = 2  # the DOI is almost always on the first page or two
 
 # The UI shows these steps as a checklist, in this order.
@@ -187,7 +186,9 @@ def parse_authors(author_field: str) -> list[Creator]:
 
 
 def copy_to_attachments(path: str, folder: Path = ATTACHMENTS_DIR) -> str:
-    """Copy the PDF into the attachments folder and return the new path.
+    """Copy the PDF into the attachments folder and return the path to store:
+    relative to the project root when the folder is inside it (see
+    attachments.to_stored_path).
 
     If a file with the same name exists we add _1, _2, ... so that importing
     two different "paper.pdf" files never overwrites one of them.
@@ -200,4 +201,4 @@ def copy_to_attachments(path: str, folder: Path = ATTACHMENTS_DIR) -> str:
         target = folder / f"{source.stem}_{counter}{source.suffix}"
         counter += 1
     shutil.copy2(source, target)
-    return str(target)
+    return to_stored_path(target)
