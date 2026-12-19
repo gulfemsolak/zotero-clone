@@ -82,7 +82,8 @@ class DuplicatesDialog(wx.Dialog):
         self.merge_button.SetBitmap(wx.ArtProvider.GetBitmap(wx.ART_TICK_MARK, wx.ART_BUTTON))
         self.merge_button.Bind(wx.EVT_BUTTON, self.on_merge)
         hint = wx.StaticText(self, label="Highlighted rows differ. Empty fields of the kept "
-                                         "item are filled from the other; the other goes to the trash.")
+                                         "item are filled from the other, and its notes and PDFs "
+                                         "move to the kept item; the other goes to the trash.")
         hint.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
         hint.Wrap(480)
 
@@ -155,7 +156,7 @@ class DuplicatesDialog(wx.Dialog):
                 self.table.SetItemTextColour(row, WARNING_TEXT)
         self.keep_choice.SetItemLabel(0, f"Item A (#{a.id})")
         self.keep_choice.SetItemLabel(1, f"Item B (#{b.id})")
-        # Default to the older item: it usually has the notes and attachments.
+        # Default to the older item: it is usually the one the user knows.
         self.keep_choice.SetSelection(0)
 
     def on_merge(self, event: wx.CommandEvent) -> None:

@@ -3,7 +3,7 @@
 import pytest
 
 from app.db import fake_repository as repo
-from app.models import Attachment, Creator, Item
+from app.models import Attachment, Creator, Item, Note
 from app.services import duplicates, pdf
 from app.services.duplicates import find_all_duplicates, find_duplicate, is_duplicate, merge_items
 from tests.test_pdf import make_pdf
@@ -155,3 +155,63 @@ def test_stored_item_with_doi_only_in_url_is_found():
 
 def test_ordinary_url_is_not_treated_as_doi():
     assert duplicates.doi_for_comparison(Item("webpage", "x", url="https://numpy.org")) == ""
+
+
+# --- Merge keeps notes and attachments (runs on the fake and the real DB) ---
+
+
+@pytest.fixture(params=["fake", "sqlite"])
+def any_repo(request):
+    from app.db import fake_repository, repository
+    module = fake_repository
+    if request.param == "sqlite":
+        module = repository
+        module.connect(":memory:")  # fresh temporary database for each test
+    module.reset()
+    yield module
+    module.reset()
+
+
+def two_copies(any_repo):
+    keep = any_repo.add_item(Item("book", "Same Book", isbn="9780262035613"))
+    other = any_repo.add_item(Item("book", "Same Book", isbn="9780262035613"))
+    return keep, other
+
+
+def test_merge_moves_notes_to_kept_item(any_repo):
+    keep, other = two_copies(any_repo)
+    any_repo.add_note(Note(keep, "kept note"))
+    any_repo.add_note(Note(other, "first"))
+    any_repo.add_note(Note(other, "second"))
+
+    merge_items(keep, other, any_repo)
+
+    assert [n.content for n in any_repo.list_notes(keep)] == ["kept note", "first", "second"]
+    assert any_repo.list_notes(other) == []  # moved, not copied
+
+
+def test_merge_moves_attachments_without_duplicate_paths(any_repo):
+    keep, other = two_copies(any_repo)
+    any_repo.add_attachment(Attachment(keep, "data/attachments/a.pdf", "Full Text PDF"))
+    any_repo.add_attachment(Attachment(other, "data/attachments/a.pdf", "Full Text PDF"))
+    any_repo.add_attachment(Attachment(other, "data/attachments/b.pdf", "Supplement"))
+
+    merge_items(keep, other, any_repo)
+
+    kept = [(a.file_path, a.title) for a in any_repo.list_attachments(keep)]
+    assert kept == [("data/attachments/a.pdf", "Full Text PDF"),
+                    ("data/attachments/b.pdf", "Supplement")]
+    assert any_repo.list_attachments(other) == []
+
+
+def test_notes_and_attachments_survive_empty_trash_after_merge(any_repo):
+    keep, other = two_copies(any_repo)
+    any_repo.add_note(Note(other, "important"))
+    any_repo.add_attachment(Attachment(other, "data/attachments/paper.pdf"))
+
+    merge_items(keep, other, any_repo)
+    any_repo.empty_trash()
+
+    assert any_repo.get_item(other) is None
+    assert [n.content for n in any_repo.list_notes(keep)] == ["important"]
+    assert [a.file_path for a in any_repo.list_attachments(keep)] == ["data/attachments/paper.pdf"]

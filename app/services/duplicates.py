@@ -18,7 +18,7 @@ import re
 from dataclasses import fields
 from difflib import SequenceMatcher
 
-from app.models import Item
+from app.models import Attachment, Item, Note
 from app.services.identifiers import normalize_doi, normalize_isbn
 
 TITLE_SIMILARITY = 0.9
@@ -99,8 +99,10 @@ def merge_items(keep_id: int, remove_id: int, repo) -> Item:
     - Every empty text field of the kept item is filled from the other item.
     - Creators are copied only if the kept item has none.
     - Tags are combined without repeats.
-    The removed item goes to the trash, so the merge can be undone with
-    "restore". Its notes and attachments stay with it there.
+    - Notes and attachments of the other item move to the kept one (an
+      attachment whose file the kept item already has is not added twice).
+    The removed item goes to the trash, so its fields can still be seen or
+    restored there; its notes and attachments now belong to the kept item.
     Raises KeyError if either id does not exist.
     """
     keep = repo.get_item(keep_id)
@@ -117,8 +119,34 @@ def merge_items(keep_id: int, remove_id: int, repo) -> Item:
     keep.tags = keep.tags + [tag for tag in other.tags if tag not in keep.tags]
 
     repo.update_item(keep)
+    _move_notes_and_attachments(remove_id, keep_id, repo)
     repo.delete_item(remove_id)
     return keep
+
+
+def _move_notes_and_attachments(from_id: int, to_id: int, repo) -> None:
+    """Move notes and attachments from one item to another, before the first
+    goes to the trash.
+
+    Without this, "Empty Trash" after a merge would delete them for good.
+    The repository has no "change item_id" function, so moving means: add a
+    copy to the kept item, then delete the original. They are moved, not just
+    copied, so restoring the trashed item never shows the same note twice.
+    """
+    for note in repo.list_notes(from_id):
+        repo.add_note(Note(to_id, note.content))
+        repo.delete_note(note.id)
+
+    # Both items may point to the same PDF file (e.g. the same PDF imported
+    # twice). Paths are stored normalized (see attachments.to_stored_path),
+    # so comparing the strings is enough to skip such a second record.
+    kept_paths = {attachment.file_path for attachment in repo.list_attachments(to_id)}
+    for attachment in repo.list_attachments(from_id):
+        if attachment.file_path not in kept_paths:
+            repo.add_attachment(Attachment(to_id, attachment.file_path, attachment.title))
+            kept_paths.add(attachment.file_path)
+        # Delete the old record either way; the file on disk is untouched.
+        repo.delete_attachment(attachment.id)
 
 
 def doi_for_comparison(item: Item) -> str:
