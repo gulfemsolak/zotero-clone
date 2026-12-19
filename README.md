@@ -77,7 +77,7 @@ zotero-clone/
 | 1 | Database layer: SQLite schema, real `repository.py`, trash | `app/db/` | |
 | 2 | Main window: 3-pane layout, item edit form | `app/ui/main_window.py`,  `app/ui/item_form.py`, `app/main.py` | |
 | 3 | Collections, tags, notes, search and filtering | `app/ui/` (collection tree, tag, note and search widgets), `app/services/search.py` if needed | |
-| 4 | Bibliography (APA, IEEE), BibTeX import/export | `app/services/bibliography.py`, `app/services/bibtex.py` | |
+| 4 | Bibliography (APA, IEEE), BibTeX import/export | `app/services/bibliography.py`, `app/services/bibtex.py` | İkranur Kara |
 | 5 | DOI/ISBN metadata fetch, PDF attachments and metadata extraction, open an item's PDF, duplicate detection | `app/services/identifiers.py`, `app/services/metadata.py`, `app/services/pdf.py`, `app/services/attachments.py`, `app/services/duplicates.py`, `app/ui/task5/` | |
 
 Tasks 2 and 3 both work in `app/ui/`: use separate files (e.g. `main_window.py`, `item_form.py` for Task 2; `collection_tree.py`, `notes_panel.py` for Task 3).
@@ -157,6 +157,16 @@ self.notes_panel.save_pending_note()
 - `set_item(selected_item)` loads the selected item's notes, tags, and collection memberships (pass `None` when no item is selected) and auto-saves any unsaved note edits before switching.
 - `sidebar.refresh()` and `notes_panel.refresh_collections()` should be called after adding, editing, deleting, or restoring items in the main window; call `save_pending_note()` before closing the app.
 - Standalone previews: `python -m app.ui.collection_tree` and `python -m app.ui.notes_panel`.
+
+### Task 4 – Bibliography & BibTeX
+
+- `app/services/bibliography.py`: `format_apa(item) -> str` and `format_ieee(item) -> str` return one plain-text reference; `format_bibliography(items, style="apa" | "ieee")` returns a whole list (APA sorted alphabetically, IEEE numbered `[1]`, `[2]`, …).
+- `app/services/bibtex.py`: `import_bibtex(text) -> list[Item]` returns new items (`id=None`; the caller saves them through `repo`), and `export_bibtex(items) -> str` returns BibTeX text.
+- Type mapping: `@article` ↔ `journalArticle`, `@book` ↔ `book`, `@misc`/`@online` ↔ `webpage`, `@phdthesis`/`@mastersthesis` ↔ `thesis`. `item_type` is normalised, so `Journal Article` or `journal_article` also work.
+- Missing authors, dates, DOI, pages, publisher or university never raise: the APA/IEEE fallbacks are used (`(n.d.)`, title in the author position, URL instead of DOI, `[Untitled]`).
+- Read and write `.bib` files with `encoding="utf-8"`. Turkish characters are kept as they are, LaTeX escapes (`{\c{S}}`, `\&`, …) are decoded on import, and duplicate citation keys get `a`, `b`, … suffixes.
+- Works with bibtexparser 1.x and 2.x, and falls back to a built-in parser if the package is missing.
+- Main window: File → Import BibTeX… / Export BibTeX…, Tools → Copy Citation (APA) / Copy Citation (IEEE).
 
 ## 8. Team rules
 
