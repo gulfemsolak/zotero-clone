@@ -21,7 +21,16 @@ from app.ui.task5 import (
 )
 
 
+THEME_BG = "#F2F8FB"  
 
+def _apply_bg_color(widget: wx.Window, bg_hex: str) -> None:
+    color = wx.Colour(bg_hex)
+    widget.SetBackgroundColour(color)
+    for child in widget.GetChildren():
+        # Yazı kutuları, butonlar ve açılır menüler beyaz/standart kalsın ki okunaklı olsun
+        if not isinstance(child, (wx.Button, wx.TextCtrl, wx.Choice)):
+            _apply_bg_color(child, bg_hex)
+    widget.Refresh()
 
 def format_creators_short(item: Item) -> str:
     """Format creators compactly for the center item list."""
@@ -57,6 +66,7 @@ class MainWindow(wx.Frame):
         self.sidebar.refresh()
         self.notes_panel.refresh_collections()
         self.Centre()
+        _apply_bg_color(self, THEME_BG)
 
     # --- UI construction ---------------------------------------------------
 
