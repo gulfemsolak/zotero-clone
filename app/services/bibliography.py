@@ -10,6 +10,7 @@ control or the clipboard.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Iterable
 
 from app.models import Creator, Item
@@ -516,11 +517,18 @@ def format_ieee(item: Item) -> str:
 # --------------------------------------------------------------------------- #
 # Whole bibliography (optional helper for the UI)
 # --------------------------------------------------------------------------- #
+def _sort_text(text: str) -> str:
+    """Accent-insensitive sort key, so 'Şahin' sorts with S and 'Öztürk' with O."""
+    text = text.replace("ı", "i").replace("İ", "I")
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
+
+
 def _apa_sort_key(item: Item) -> tuple[str, int, str]:
     creators, _ = _primary_creators(item)
     lead = _apa_name(creators[0]) if creators else _title(item)
     year = parse_date(field_text(item, "date"))[0] or 0
-    return lead.casefold(), year, _title(item).casefold()
+    return _sort_text(lead), year, _sort_text(_title(item))
 
 
 def format_bibliography(items: Iterable[Item], style: str = "apa") -> str:

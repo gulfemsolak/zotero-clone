@@ -344,6 +344,18 @@ def test_format_bibliography_apa_is_sorted(article, book, thesis):
     assert lines[0].startswith("Kara, İ. (2024)") or lines[0].startswith("Kara, İ., Yağçı")
 
 
+def test_format_bibliography_apa_sorts_turkish_letters_with_base_letter():
+    items = [
+        Item(item_type="book", title="Z", creators=people("Zengin, Ali")),
+        Item(item_type="book", title="S", creators=people("Şahin, Gül")),
+        Item(item_type="book", title="O", creators=people("Öztürk, Can")),
+        Item(item_type="book", title="I", creators=people("Işık, Deniz")),
+        Item(item_type="book", title="T", creators=people("Tan, Ece")),
+    ]
+    names = [line.split(",")[0] for line in format_bibliography(items, "apa").splitlines()]
+    assert names == ["Işık", "Öztürk", "Şahin", "Tan", "Zengin"]
+
+
 def test_format_bibliography_ieee_is_numbered(article, book):
     lines = format_bibliography([article, book], "ieee").splitlines()
     assert lines[0].startswith("[1] İ. Kara") and lines[1].startswith("[2] A. Öztürk")
