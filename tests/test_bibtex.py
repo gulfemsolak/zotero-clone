@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from app.models import Creator, Item
+from app.models import CREATOR_ROLES, Creator, Item
 from app.services import bibtex
 from app.services.bibliography import BOOK, JOURNAL_ARTICLE, THESIS, WEB_PAGE
 from app.services.bibtex import export_bibtex, import_bibtex, latex_decode, latex_escape
@@ -212,6 +212,46 @@ def test_import_garbage_never_crashes(text):
 def test_import_entry_without_fields():
     items = import_bibtex("@article{onlykey,}")
     assert len(items) == 1 and items[0].title == ""
+
+
+def test_import_translator_kept_in_extra_not_as_creator():
+    [item] = import_bibtex(
+        "@book{k, author = {Orwell, George}, translator = {Akgül, Celâl and Doe, Jane}, "
+        "title = {1984}, note = {İlk not}}"
+    )
+    assert item.creators == [Creator("Orwell", "George")]
+    assert item.extra == "İlk not\nTranslator: Akgül, Celâl; Doe, Jane"
+
+
+def test_imported_roles_are_always_supported_by_the_model():
+    items = import_bibtex(
+        "@book{a, author = {A, B}, editor = {C, D}, translator = {E, F}, title = {T}}"
+    )
+    assert all(c.role in CREATOR_ROLES for i in items for c in i.creators)
+
+
+def test_import_tex_logos():
+    [item] = import_bibtex(r"@book{k, title = {Using {\TeX} and \LaTeX{} with \BibTeX\ files, \LaTeXe}}")
+    assert item.title == "Using TeX and LaTeX with BibTeX files, LaTeX2e"
+
+
+def test_import_abstract_keeps_paragraphs():
+    [item] = import_bibtex(
+        "@article{k, title = {T}, abstract = {First paragraph\n   continues.\n\n\n   Second   paragraph.}}"
+    )
+    assert item.abstract == "First paragraph\ncontinues.\n\nSecond paragraph."
+
+
+def test_round_trip_multiline_abstract_and_extra():
+    original = Item(
+        item_type="journalArticle",
+        title="T",
+        abstract="Birinci paragraf.\n\nİkinci paragraf: %50 & daha fazla.",
+        extra="Satır 1\nSatır 2",
+    )
+    [restored] = import_bibtex(export_bibtex([original]))
+    assert restored.abstract == original.abstract
+    assert restored.extra == original.extra
 
 
 # --------------------------------------------------------------------------- #

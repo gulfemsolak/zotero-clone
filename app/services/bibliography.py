@@ -13,14 +13,15 @@ import re
 import unicodedata
 from typing import Iterable
 
-from app.models import Creator, Item
+from app.models import ITEM_TYPES, Creator, Item
 
-# Canonical item_type values, as used by app/ui/item_form.py (see README §7).
+# Canonical item_type values. The single source of truth is app.models.ITEM_TYPES
+# (re-exported here); tests check that these names match it.
 JOURNAL_ARTICLE = "journalArticle"
 BOOK = "book"
 WEB_PAGE = "webpage"
 THESIS = "thesis"
-ITEM_TYPES = (JOURNAL_ARTICLE, BOOK, WEB_PAGE, THESIS)
+__all__ = ["ITEM_TYPES", "format_apa", "format_ieee", "format_bibliography", "normalize_item_type"]
 
 _TYPE_ALIASES = {
     "journalarticle": JOURNAL_ARTICLE,

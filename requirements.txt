@@ -1,5 +1,5 @@
 wxPython
 requests
-bibtexparser
+bibtexparser>=1.4,<3
 pypdf
 pytest

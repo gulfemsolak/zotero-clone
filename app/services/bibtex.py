@@ -16,7 +16,7 @@ import dataclasses
 import re
 import unicodedata
 
-from app.models import Creator, Item
+from app.models import CREATOR_ROLES, Creator, Item
 from app.services.bibliography import (
     BOOK,
     JOURNAL_ARTICLE,
@@ -37,6 +37,11 @@ except ImportError:  # pragma: no cover - depends on the environment
 
 # Fields written/read verbatim (no LaTeX escaping or decoding).
 _RAW_FIELDS = {"url", "doi", "urldate", "isbn", "date", "year", "month"}
+# Fields whose line breaks are kept (paragraphs in abstracts and notes).
+_MULTILINE_FIELDS = {"abstract", "note"}
+# BibTeX name fields we read; a role the team's model does not support
+# (see app.models.CREATOR_ROLES) is kept as a line in Item.extra instead.
+_NAME_FIELDS = ("author", "editor", "translator")
 
 _DEFAULT_THESIS_TYPE = {"phdthesis": "Doctoral dissertation", "mastersthesis": "Master's thesis"}
 
@@ -94,15 +99,28 @@ def _apply_accent(match: re.Match) -> str:
     return unicodedata.normalize("NFC", base + _COMBINING[match.group(1)])
 
 
-def latex_decode(text: str) -> str:
-    """Turn BibTeX/LaTeX markup into plain Unicode text."""
+_LOGOS = {"LaTeXe": "LaTeX2e", "LaTeX": "LaTeX", "BibTeX": "BibTeX", "XeTeX": "XeTeX", "TeX": "TeX"}
+
+
+def latex_decode(text: str, keep_newlines: bool = False) -> str:
+    """Turn BibTeX/LaTeX markup into plain Unicode text.
+
+    With keep_newlines=True (abstracts, notes) line breaks are kept, so
+    paragraphs survive; otherwise all whitespace collapses to single spaces.
+    """
     if not text:
         return ""
+    text = re.sub(
+        r"\\(LaTeXe|LaTeX|BibTeX|XeTeX|TeX)(?![A-Za-z])(?:\{\})?",
+        lambda m: _LOGOS[m.group(1)],
+        text,
+    )
     for command, placeholder in _PLACEHOLDERS.items():
         if command.endswith(("{", "}")):
             text = text.replace(command, placeholder)
         else:
             text = re.sub(re.escape(command) + r"(?![A-Za-z])(?:\{\})?", placeholder, text)
+    text = re.sub(r"\\ ", " ", text)  # LaTeX control space "\ "
     text = _SYMBOL_ACCENT.sub(_apply_accent, text)
     text = _LETTER_ACCENT.sub(_apply_accent, text)
     text = re.sub(
@@ -121,7 +139,15 @@ def latex_decode(text: str) -> str:
     text = text.replace("~", " ")
     for placeholder, char in _RESTORE.items():
         text = text.replace(placeholder, char)
+    if keep_newlines:
+        return _tidy_lines(text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _tidy_lines(text: str) -> str:
+    """Collapse spaces inside lines, keep line breaks, allow at most one blank line."""
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.replace("\r\n", "\n").split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def _strip_outer(value: str) -> str:
@@ -384,7 +410,7 @@ def _import_date(fields: dict[str, str]) -> str:
 def _entry_to_item(entry_type: str, raw_fields: dict[str, str]) -> Item:
     fields = {
         key: (re.sub(r"\s+", " ", value.replace("{", "").replace("}", "")).strip()
-              if key in _RAW_FIELDS else latex_decode(value))
+              if key in _RAW_FIELDS else latex_decode(value, keep_newlines=key in _MULTILINE_FIELDS))
         for key, value in raw_fields.items()
     }
     get = fields.get
@@ -419,11 +445,19 @@ def _entry_to_item(entry_type: str, raw_fields: dict[str, str]) -> Item:
     if item_type == THESIS:
         thesis_type = get("type") or _DEFAULT_THESIS_TYPE.get(entry_type, "")
 
-    creators = (
-        _parse_names(raw_fields.get("author", ""), "author")
-        + _parse_names(raw_fields.get("editor", ""), "editor")
-        + _parse_names(raw_fields.get("translator", ""), "translator")
-    )
+    creators: list[Creator] = []
+    extra_lines = [get("note", "")]
+    for role in _NAME_FIELDS:
+        people = _parse_names(raw_fields.get(role, ""), role)
+        if not people:
+            continue
+        if role in CREATOR_ROLES:
+            creators += people
+        else:  # e.g. translators: the item form only knows CREATOR_ROLES
+            names = "; ".join(
+                f"{p.last_name}, {p.first_name}" if p.first_name else p.last_name for p in people
+            )
+            extra_lines.append(f"{role.capitalize()}: {names}")
     tags = [t.strip() for t in re.split(r"[,;]", get("keywords", "")) if t.strip()]
 
     return _make_item(
@@ -443,7 +477,7 @@ def _entry_to_item(entry_type: str, raw_fields: dict[str, str]) -> Item:
         url=url,
         access_date=get("urldate", ""),
         abstract=get("abstract", ""),
-        extra=get("note", ""),
+        extra="\n".join(line for line in extra_lines if line),
         creators=creators,
         tags=tags,
     )
@@ -517,6 +551,11 @@ def _entry_type_for(item: Item) -> str:
     return "misc"
 
 
+def _multiline_text(item: Item, name: str) -> str:
+    value = getattr(item, name, None)
+    return _tidy_lines(str(value)) if value else ""
+
+
 def _entry_fields(item: Item, entry_type: str) -> list[tuple[str, str]]:
     fields: list[tuple[str, str]] = []
 
@@ -525,12 +564,13 @@ def _entry_fields(item: Item, entry_type: str) -> list[tuple[str, str]]:
         if value:
             fields.append((name, value))
 
-    for role in ("author", "editor", "translator"):
+    known_roles = [r for r in CREATOR_ROLES if r in _NAME_FIELDS]
+    for role in known_roles:
         people = creators_by_role(item, role)
-        if role == "author":  # unknown roles are exported as authors
+        if role == "author":  # roles BibTeX has no field for are exported as authors
             people += [
                 c for c in (getattr(item, "creators", None) or [])
-                if (c.role or "author").strip().lower() not in ("author", "editor", "translator")
+                if (c.role or "author").strip().lower() not in known_roles
                 and (c.last_name or c.first_name or "").strip()
             ]
         if people:
@@ -568,8 +608,8 @@ def _entry_fields(item: Item, entry_type: str) -> list[tuple[str, str]]:
     add("isbn", field_text(item, "isbn"))
     add("url", field_text(item, "url").replace("{", "%7B").replace("}", "%7D"))
     add("urldate", field_text(item, "access_date"))
-    add("abstract", latex_escape(field_text(item, "abstract")))
-    add("note", latex_escape(field_text(item, "extra")))
+    add("abstract", latex_escape(_multiline_text(item, "abstract")))
+    add("note", latex_escape(_multiline_text(item, "extra")))
     tags = [str(t).strip() for t in (getattr(item, "tags", None) or []) if str(t).strip()]
     add("keywords", latex_escape(", ".join(tags)))
     return fields

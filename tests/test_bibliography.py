@@ -101,6 +101,14 @@ def test_normalize_item_type(raw, expected):
     assert normalize_item_type(raw) == expected
 
 
+def test_type_constants_match_models():
+    from app import models
+    from app.services import bibliography
+
+    assert bibliography.ITEM_TYPES is models.ITEM_TYPES
+    assert {JOURNAL_ARTICLE, BOOK, WEB_PAGE, THESIS} == set(models.ITEM_TYPES)
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
