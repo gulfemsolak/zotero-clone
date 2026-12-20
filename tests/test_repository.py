@@ -266,6 +266,21 @@ def test_search_is_unicode_case_insensitive(repo):
     assert [i.id for i in repo.list_items(search="STÉFAN")] == [item_id]
 
 
+@pytest.mark.parametrize("query", ["istanbul", "İSTANBUL", "ISTANBUL", "İstanbul"])
+def test_search_finds_turkish_dotted_i(repo, query):
+    item_id = repo.add_item(make_item("İstanbul'da kütüphaneler"))
+    repo.add_item(make_item("Ankara"))
+    assert [i.id for i in repo.list_items(search=query)] == [item_id]
+
+
+@pytest.mark.parametrize("query", ["yilmaz", "YILMAZ", "Yılmaz", "sahin", "ŞAHİN"])
+def test_search_ignores_turkish_letters_in_names(repo, query):
+    yilmaz = repo.add_item(make_item(creators=[Creator("Yılmaz", "Ayşe")]))
+    sahin = repo.add_item(make_item(creators=[Creator("Şahin", "Mehmet")]))
+    expected = yilmaz if query.lower().startswith("y") else sahin
+    assert [i.id for i in repo.list_items(search=query)] == [expected]
+
+
 def test_search_special_characters_are_plain_text(repo):
     repo.add_item(make_item("100% accuracy"))
     repo.add_item(make_item("Other"))

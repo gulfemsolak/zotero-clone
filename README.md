@@ -55,16 +55,20 @@ zotero-clone/
 │   ├── db/
 │   │   ├── __init__.py
 │   │   ├── repository.py     # the database contract; real SQLite implementation (Task 1)
-│   │   └── fake_repository.py  # in-memory version of the same functions, plus sample data
+│   │   ├── fake_repository.py  # in-memory version of the same functions, for tests and previews
+│   │   ├── sample_data.py    # 8 fixed items loaded by seed_sample_data() in both repositories
+│   │   ├── demo_library.py   # load_demo_library(): fills an empty library for the app and demos
+│   │   └── text_search.py    # fold_for_search(): the search rule shared by every search
 │   ├── services/             # business logic, no wx (Tasks 4 and 5)
 │   │   └── __init__.py
 │   └── ui/                   # wxPython windows and dialogs (Task 2, Task 3 widgets)
 │       └── __init__.py
-├── scripts/                  # standalone demo scripts per task (e.g. python -m scripts.demo_task5)
+├── scripts/                  # demo scripts (e.g. python -m scripts.demo_task5) and seed_demo.py
 ├── tests/
 │   ├── __init__.py
 │   ├── test_models.py
-│   └── test_fake_repository.py
+│   ├── test_repository.py    # contract tests, run on both the fake and the real repository
+│   └── test_<module>.py      # one test file per module
 ├── requirements.txt
 ├── .gitignore
 └── README.md
@@ -74,7 +78,7 @@ zotero-clone/
 
 | # | Module | Owns | Owner |
 |---|--------|------|-------|
-| 1 | Database layer: SQLite schema, real `repository.py`, trash | `app/db/` | |
+| 1 | Database layer: SQLite schema, real `repository.py`, trash, demo library, search text rule | `app/db/` | Rozerin Yaşar |
 | 2 | Main window: 3-pane layout, item edit form | `app/ui/main_window.py`,  `app/ui/item_form.py`, `app/main.py` | |
 | 3 | Collections, tags, notes, search and filtering | `app/ui/` (collection tree, tag, note and search widgets), `app/services/search.py` if needed | |
 | 4 | Bibliography (APA, IEEE), BibTeX import/export | `app/services/bibliography.py`, `app/services/bibtex.py` | İkranur Kara |
@@ -86,13 +90,13 @@ Tasks 2 and 3 both work in `app/ui/`: use separate files (e.g. `main_window.py`,
 
 - Everything passes `app.models` dataclasses (`Item`, `Creator`, `Collection`, `Note`, `Attachment`).
 - Nobody touches the database directly. Use only the functions in `app.db.repository` (see their docstrings for exact behaviour).
-- Until Task 1 is done, use `app.db.fake_repository`. It has exactly the same functions and stores data in memory. `seed_sample_data()` fills it with 8 demo items.
-- Switching to the real database is one import line in `app/main.py`.
+- The app uses the real SQLite database (`app.db.repository`), chosen by one import line in `app/main.py`.
+- `app.db.fake_repository` has exactly the same functions but keeps data in memory. Tests and standalone UI previews use it; `seed_sample_data()` fills it with 8 fixed items.
 
 ```python
 # app/main.py
-from app.db import fake_repository as repo   # now
-# from app.db import repository as repo      # after Task 1 is done
+from app.db import repository as repo        # real SQLite database
+# tests and UI previews: from app.db import fake_repository as repo
 
 # any module, e.g. Task 4
 from app.models import Item
@@ -175,6 +179,7 @@ self.notes_panel.save_pending_note()
 - For the app: `load_demo_library(repo)` from `app.db.demo_library` does the same and returns 0 when the library already has data, so it is safe to call on every start.
 - `seed_sample_data()` still replaces all data with 8 fixed items: the tests rely on that state, so use it only in tests and standalone UI previews, not in `main.py`.
 - `tests/test_repository.py` runs the same contract tests on the fake and the real repository, so the two always behave the same.
+- Search text: `list_items(search=...)` ignores case, Turkish i forms and accent marks, so "istanbul" finds "İstanbul" and "sahin" finds "Şahin". Any other search should use the same rule: `fold_for_search()` / `text_matches()` from `app/db/text_search.py`.
 
 ## 8. Team rules
 

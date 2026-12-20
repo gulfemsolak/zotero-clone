@@ -16,6 +16,7 @@ import sys
 
 from app.db import sample_data
 from app.db.repository import DEFAULT_DB_PATH
+from app.db.text_search import fold_for_search
 from app.models import Attachment, Collection, Item, Note
 
 _items: dict[int, Item] = {}
@@ -57,11 +58,11 @@ def _normalize_isbn(isbn: str) -> str:
 
 
 def _matches_search(item: Item, search: str) -> bool:
-    needle = search.lower()
+    needle = fold_for_search(search)
     fields = [item.title, item.publication]
     for creator in item.creators:
         fields += [creator.first_name, creator.last_name]
-    return any(needle in value.lower() for value in fields)
+    return any(needle in fold_for_search(value) for value in fields)
 
 
 # --- Items -----------------------------------------------------------------

@@ -31,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.db import sample_data
+from app.db.text_search import fold_for_search
 from app.models import Attachment, Collection, Creator, Item, Note
 
 # app/db/repository.py -> parents[2] is the project root. Like the attachments
@@ -148,8 +149,10 @@ def connect(path: str = DEFAULT_DB_PATH) -> None:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")  # off by default in SQLite!
-    # SQL lower()/LIKE only handle ASCII; this makes "STÉFAN" match "Stéfan".
+    # SQL lower()/LIKE only handle ASCII. py_lower is Python's lower() (for DOIs);
+    # py_fold is the search rule of app/db/text_search.py ("istanbul" finds "İstanbul").
     conn.create_function("py_lower", 1, _py_lower, deterministic=True)
+    conn.create_function("py_fold", 1, _py_fold, deterministic=True)
     _create_or_upgrade_schema(conn)
     _connection = conn
 
@@ -226,7 +229,9 @@ def list_items(
     - collection_id: only items directly in that collection (not subcollections).
     - tag: only items that have exactly this tag.
     - search: case-insensitive substring match against the title, creator
-      first/last names and publication. Empty string means no search filter.
+      first/last names and publication. Turkish i forms and accent marks are
+      ignored too (see app/db/text_search.py): "istanbul" finds "İstanbul".
+      Empty string means no search filter.
     """
     conditions = ["i.deleted = 0"]
     params: list = []
@@ -245,13 +250,13 @@ def list_items(
     if search:
         # instr() instead of LIKE: "%" or "_" typed by the user are just text.
         conditions.append(
-            "(instr(py_lower(i.title), ?) > 0"
-            " OR instr(py_lower(i.publication), ?) > 0"
+            "(instr(py_fold(i.title), ?) > 0"
+            " OR instr(py_fold(i.publication), ?) > 0"
             " OR EXISTS (SELECT 1 FROM creators c WHERE c.item_id = i.id"
-            " AND (instr(py_lower(c.first_name), ?) > 0"
-            " OR instr(py_lower(c.last_name), ?) > 0)))"
+            " AND (instr(py_fold(c.first_name), ?) > 0"
+            " OR instr(py_fold(c.last_name), ?) > 0)))"
         )
-        params += [search.lower()] * 4
+        params += [fold_for_search(search)] * 4
     rows = _db().execute(
         f"SELECT i.* FROM items i WHERE {' AND '.join(conditions)} ORDER BY i.id",
         params,
@@ -509,6 +514,10 @@ def _create_or_upgrade_schema(conn: sqlite3.Connection) -> None:
 
 def _py_lower(value: str | None) -> str | None:
     return value.lower() if value is not None else None
+
+
+def _py_fold(value: str | None) -> str | None:
+    return fold_for_search(value) if value is not None else None
 
 
 def _now() -> str:
