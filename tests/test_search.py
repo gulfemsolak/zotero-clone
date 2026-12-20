@@ -107,23 +107,25 @@ def test_set_and_get_item_collections() -> None:
     assert updated == [1, 4]
     assert get_item_collection_ids(repo, 4) == [1, 4]
 
-def test_normalize_turkish_dotted_i():
-    from app.services.search import normalize_search_text
+def test_fold_for_search_turkish() -> None:
+    from app.db.text_search import fold_for_search
 
-    assert normalize_search_text("İstanbul") == "istanbul"
-    assert normalize_search_text("İSTANBUL") == "istanbul"
-    assert normalize_search_text("i\u0307stanbul") == "istanbul"
-    assert normalize_search_text("Information Theory") == "information theory"
+    assert fold_for_search("İstanbul") == "istanbul"
+    assert fold_for_search("İSTANBUL") == "istanbul"
+    assert fold_for_search("i\u0307stanbul") == "istanbul"
+    assert fold_for_search("Şahin") == "sahin"
+    assert fold_for_search("Yılmaz") == "yilmaz"
+    assert fold_for_search("Information Theory") == "information theory"
 
 
-def test_search_matches_turkish_dotted_i():
-    from app.models import Item, Note
-    from app.services.search import filter_items
+def test_search_matches_turkish_characters() -> None:
+    from app.models import Creator, Note
 
     item_id = repo.add_item(
         Item(
             item_type="thesis",
             title="İstanbul Üniversitesi Tez Çalışması",
+            creators=[Creator(last_name="Şahin", first_name="Yılmaz")],
             tags=["İstatistik"],
         )
     )
@@ -131,5 +133,8 @@ def test_search_matches_turkish_dotted_i():
 
     assert any(it.id == item_id for it in filter_items(repo, search="istanbul"))
     assert any(it.id == item_id for it in filter_items(repo, search="İSTANBUL"))
-    assert any(it.id == item_id for it in filter_items(repo, search="içerik"))
+    assert any(it.id == item_id for it in filter_items(repo, search="calismasi"))
+    assert any(it.id == item_id for it in filter_items(repo, search="sahin"))
+    assert any(it.id == item_id for it in filter_items(repo, search="yilmaz"))
+    assert any(it.id == item_id for it in filter_items(repo, search="icerik"))
     assert any(it.id == item_id for it in filter_items(repo, tags=["istatistik"]))

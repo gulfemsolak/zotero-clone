@@ -12,13 +12,13 @@ from typing import Any
 import wx
 
 from app.models import Collection, Item
+from app.db.text_search import fold_for_search
 from app.services.search import (
     build_collection_tree,
     filter_items,
     get_collection_item_counts,
     get_tag_counts,
     get_unfiled_items,
-    normalize_search_text,
 )
 
 TYPE_CHOICES: list[tuple[str, str | None]] = [
@@ -188,7 +188,7 @@ class CollectionSidebarPanel(wx.Panel):
         # Keep checked tags visible even if count becomes 0 in the current view
         for checked in sorted(previously_checked):
             if all(
-                normalize_search_text(k) != normalize_search_text(checked)
+                fold_for_search(k) != fold_for_search(checked)
                 for k in tag_counts
             ):
                 tag_counts[checked] = 0
@@ -197,9 +197,9 @@ class CollectionSidebarPanel(wx.Panel):
         labels = [f"{tag} ({tag_counts[tag]})" for tag in self._displayed_tags]
         self.tag_list.Set(labels)
 
-        checked_lower = {normalize_search_text(t) for t in previously_checked}
+        checked_lower = {fold_for_search(t) for t in previously_checked}
         for idx, tag in enumerate(self._displayed_tags):
-            if normalize_search_text(tag) in checked_lower:
+            if fold_for_search(tag) in checked_lower:
                 self.tag_list.Check(idx, True)
 
     def _get_checked_tags(self) -> list[str]:
@@ -378,8 +378,8 @@ class CollectionSidebarPanel(wx.Panel):
         self.apply_filters()
 
     def _notify_collections_changed(self) -> None:
-            if self.on_collections_changed is not None:
-                self.on_collections_changed()
+        if self.on_collections_changed is not None:
+            self.on_collections_changed()
 
     def _on_add_collection(self, event: wx.Event) -> None:
         parent_id = (

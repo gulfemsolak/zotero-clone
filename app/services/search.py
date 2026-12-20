@@ -11,9 +11,8 @@ from typing import Any
 
 from app.models import Collection, Item
 
-def normalize_search_text(text: str) -> str:
-    """Lowercase text while folding Turkish 'İ' cleanly to ASCII 'i'."""
-    return text.replace("\u0130", "i").replace("\u0307", "").lower()
+from app.db.text_search import fold_for_search
+from app.models import Collection, Item
 
 @dataclass
 class CollectionNode:
@@ -113,7 +112,7 @@ def get_tag_counts(items: list[Item]) -> dict[str, int]:
 
     for item in items:
         for tag in item.tags:
-            key = normalize_search_text(tag.strip())
+            key = fold_for_search(tag.strip())
             if not key:
                 continue
             counts_by_lower[key] = counts_by_lower.get(key, 0) + 1
@@ -129,7 +128,7 @@ def _matches_query(
     repo: Any, item: Item, query: str, include_notes: bool = True
 ) -> bool:
     """Check whether item fields (and optionally its notes) match query."""
-    needle = normalize_search_text(query.strip())
+    needle = fold_for_search(query.strip())
     if not needle:
         return True
 
@@ -158,7 +157,7 @@ def _matches_query(
         for note in repo.list_notes(item.id):
             searchable_fields.append(note.content)
 
-    return any(needle in normalize_search_text(value) for value in searchable_fields if value)
+    return any(needle in fold_for_search(value) for value in searchable_fields if value)
 
 
 def filter_items(
@@ -192,14 +191,14 @@ def filter_items(
     else:
         candidates = repo.list_items(collection_id=collection_id)
 
-    required_tags = {normalize_search_text(t.strip()) for t in (tags or []) if t.strip()}
+    required_tags = {fold_for_search(t.strip()) for t in (tags or []) if t.strip()}
     filtered: list[Item] = []
 
     for item in candidates:
         if item_type and item.item_type != item_type:
             continue
         if required_tags:
-            item_tags_lower = {normalize_search_text(t) for t in item.tags}
+            item_tags_lower = {fold_for_search(t) for t in item.tags}
             if not required_tags <= item_tags_lower:
                 continue
         if search and not _matches_query(
@@ -221,8 +220,8 @@ def add_tag_to_item(repo: Any, item_id: int, tag: str) -> list[str]:
     if not cleaned:
         return list(item.tags)
 
-    existing_lower = {normalize_search_text(t) for t in item.tags}
-    if normalize_search_text(cleaned) not in existing_lower:
+    existing_lower = {fold_for_search(t) for t in item.tags}
+    if fold_for_search(cleaned) not in existing_lower:
         item.tags.append(cleaned)
         repo.update_item(item)
 
@@ -235,8 +234,8 @@ def remove_tag_from_item(repo: Any, item_id: int, tag: str) -> list[str]:
     if item is None:
         raise KeyError(f"Item {item_id} does not exist")
 
-    target = normalize_search_text(tag.strip())
-    updated_tags = [t for t in item.tags if normalize_search_text(t) != target]
+    target = fold_for_search(tag.strip())
+    updated_tags = [t for t in item.tags if fold_for_search(t) != target]
     if len(updated_tags) != len(item.tags):
         item.tags = updated_tags
         repo.update_item(item)
