@@ -168,6 +168,14 @@ self.notes_panel.save_pending_note()
 - Works with bibtexparser 1.x and 2.x, and falls back to a built-in parser if the package is missing.
 - Main window: File → Import BibTeX… / Export BibTeX…, Tools → Copy Citation (APA) / Copy Citation (IEEE).
 
+### Task 1 – Database & demo library
+
+- `app/db/repository.py` stores everything in SQLite at `data/zotero.db` (project root, created on first use, ignored by git). Delete that file to start from an empty database.
+- Demo library: `python -m scripts.seed_demo` fills an **empty** library with the 13 references from `scripts/demo_data.bib`, 6 collections (2 nested) and a few notes. It never deletes data; `--reset` replaces everything after asking for confirmation.
+- For the app: `load_demo_library(repo)` from `app.db.demo_library` does the same and returns 0 when the library already has data, so it is safe to call on every start.
+- `seed_sample_data()` still replaces all data with 8 fixed items: the tests rely on that state, so use it only in tests and standalone UI previews, not in `main.py`.
+- `tests/test_repository.py` runs the same contract tests on the fake and the real repository, so the two always behave the same.
+
 ## 8. Team rules
 
 We push directly to `main`, so these rules keep `main` working.
