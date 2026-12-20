@@ -7,7 +7,8 @@ from typing import Any
 import wx
 
 
-
+from app.services.bibliography import format_bibliography
+from app.services.duplicates import extract_year
 from app.models import ITEM_TYPES, Item
 from app.ui.collection_tree import CollectionSidebarPanel
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
@@ -126,6 +127,13 @@ class MainWindow(wx.Frame):
 
         ieee_mi = tools_menu.Append(wx.ID_ANY, "Copy Citation (&IEEE)")
         self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("ieee"), ieee_mi)
+        tools_menu.AppendSeparator()
+        bib_menu = wx.Menu()
+        bib_apa_mi = bib_menu.Append(wx.ID_ANY, "&APA")
+        bib_ieee_mi = bib_menu.Append(wx.ID_ANY, "&IEEE")
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("apa"), bib_apa_mi)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("ieee"), bib_ieee_mi)
+        tools_menu.AppendSubMenu(bib_menu, "Create &Bibliography from Selection")
         menubar.Append(tools_menu, "&Tools")
 
         self.SetMenuBar(menubar)
@@ -169,7 +177,7 @@ class MainWindow(wx.Frame):
         # Center pane (Item list)
         self.item_list = wx.ListCtrl(
             self._inner_splitter,
-            style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SUNKEN,
+            style=wx.LC_REPORT | wx.BORDER_SUNKEN,
         )
         self.item_list.InsertColumn(0, "Title", width=260)
         self.item_list.InsertColumn(1, "Creator", width=140)
@@ -234,7 +242,7 @@ class MainWindow(wx.Frame):
         for idx, item in enumerate(items):
             row = self.item_list.InsertItem(idx, item.title)
             self.item_list.SetItem(row, 1, format_creators_short(item))
-            self.item_list.SetItem(row, 2, item.date[:4] if item.date else "")
+            self.item_list.SetItem(row, 2, extract_year(item.date) if item.date else "")
             self.item_list.SetItem(row, 3, ITEM_TYPE_LABELS.get(item.item_type, item.item_type))
             self.item_list.SetItem(row, 4, item.publication or item.publisher or item.university)
             if item.id is not None:
@@ -407,13 +415,40 @@ class MainWindow(wx.Frame):
             wildcard="BibTeX files (*.bib)|*.bib",
             style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST,
         ) as dlg:
-            if dlg.ShowModal() == wx.ID_OK:
-                with open(dlg.GetPath(), encoding="utf-8") as fh:
-                    items = bibtex.import_bibtex(fh.read())
-                for item in items:
-                    self.repo.add_item(item)
-                self.refresh()
-                self.SetStatusText(f"Imported {len(items)} item(s) from BibTeX.")
+            if dlg.ShowModal() != wx.ID_OK:
+                return
+            path = dlg.GetPath()
+
+        try:
+            try:
+                with open(path, encoding="utf-8-sig") as fh:
+                    raw = fh.read()
+            except UnicodeDecodeError:
+                with open(path, encoding="latin-1") as fh:
+                    raw = fh.read()
+
+            items = bibtex.import_bibtex(raw)
+            if not items:
+                wx.MessageBox(
+                    "No entries found in the selected BibTeX file.",
+                    "Import BibTeX",
+                    wx.OK | wx.ICON_INFORMATION,
+                    self,
+                )
+                return
+
+            for item in items:
+                self.repo.add_item(item)
+            self.refresh()
+            self.SetStatusText(f"Imported {len(items)} item(s) from BibTeX.")
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            wx.MessageBox(
+                f"Failed to import BibTeX file:\n{exc}",
+                "Import Error",
+                wx.OK | wx.ICON_ERROR,
+                self,
+            )
+            
 
     def _on_export_bibtex(self, _event: wx.CommandEvent) -> None:
         try:
@@ -439,3 +474,30 @@ class MainWindow(wx.Frame):
     def _on_close(self, event: wx.CloseEvent) -> None:
         self.notes_panel.save_pending_note()
         event.Skip()
+
+
+
+    def _get_selected_items(self) -> list[Item]:
+        items: list[Item] = []
+        idx = self.item_list.GetFirstSelected()
+        while idx != -1:
+            item_id = self.item_list.GetItemData(idx)
+            item = self.repo.get_item(item_id)
+            if item is not None:
+                items.append(item)
+            idx = self.item_list.GetNextSelected(idx)
+        return items
+
+
+    def _on_create_bibliography(self, style: str) -> None:
+        items = self._get_selected_items()
+        if not items:
+            self.SetStatusText("No items selected.")
+            return
+        text = format_bibliography(items, style)
+        if wx.TheClipboard.Open():
+            wx.TheClipboard.SetData(wx.TextDataObject(text))
+            wx.TheClipboard.Close()
+            self.SetStatusText(
+                f"Copied {style.upper()} bibliography for {len(items)} item(s) to clipboard."
+            )
