@@ -106,3 +106,30 @@ def test_set_and_get_item_collections() -> None:
     updated = set_item_collections(repo, 4, [1, 4])
     assert updated == [1, 4]
     assert get_item_collection_ids(repo, 4) == [1, 4]
+
+def test_normalize_turkish_dotted_i():
+    from app.services.search import normalize_search_text
+
+    assert normalize_search_text("İstanbul") == "istanbul"
+    assert normalize_search_text("İSTANBUL") == "istanbul"
+    assert normalize_search_text("i\u0307stanbul") == "istanbul"
+    assert normalize_search_text("Information Theory") == "information theory"
+
+
+def test_search_matches_turkish_dotted_i():
+    from app.models import Item, Note
+    from app.services.search import filter_items
+
+    item_id = repo.add_item(
+        Item(
+            item_type="thesis",
+            title="İstanbul Üniversitesi Tez Çalışması",
+            tags=["İstatistik"],
+        )
+    )
+    repo.add_note(Note(item_id=item_id, content="İçerik özeti"))
+
+    assert any(it.id == item_id for it in filter_items(repo, search="istanbul"))
+    assert any(it.id == item_id for it in filter_items(repo, search="İSTANBUL"))
+    assert any(it.id == item_id for it in filter_items(repo, search="içerik"))
+    assert any(it.id == item_id for it in filter_items(repo, tags=["istatistik"]))

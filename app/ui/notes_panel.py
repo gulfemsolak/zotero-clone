@@ -52,6 +52,7 @@ class NotesPanel(wx.Panel):
         self.on_collections_changed = on_collections_changed
 
         self._current_item: Item | None = None
+        self._read_only: bool = False
         self._notes: list[Note] = []
         self._active_note_index: int = -1
         self._note_dirty: bool = False
@@ -166,27 +167,35 @@ class NotesPanel(wx.Panel):
         """Persist any unsaved edits in the currently open note."""
         self._save_active_note(reload_list=True)
 
-    def set_item(self, item: Item | None) -> None:
+    def set_item(self, item: Item | None, read_only: bool = False) -> None:
         """Load notes, tags, and collections for item (auto-saving pending note)."""
         self._save_active_note(reload_list=False)
 
-        self._current_item = (
+        in_trash = False
+        if item is not None and item.id is not None and hasattr(self.repo, "list_trash"):
+            in_trash = any(t.id == item.id for t in self.repo.list_trash())
+
+        fetched = (
             self.repo.get_item(item.id)
             if item is not None and item.id is not None
             else None
         )
+        self._current_item = fetched if fetched is not None else (item if in_trash else None)
         has_item = self._current_item is not None
+        self._read_only = has_item and (read_only or in_trash)
+        editable = has_item and not self._read_only
+
+        self.note_list.Enable(has_item)
+        self.item_tags_list.Enable(has_item)
 
         for widget in (
             self.btn_add_note,
-            self.note_list,
-            self.item_tags_list,
             self.tag_input,
             self.btn_add_tag,
             self.btn_remove_tag,
             self.collections_checklist,
         ):
-            widget.Enable(has_item)
+            widget.Enable(editable)
 
         if not has_item or self._current_item is None or self._current_item.id is None:
             self._notes = []
@@ -194,6 +203,7 @@ class NotesPanel(wx.Panel):
             self._note_dirty = False
             self.note_list.Set([])
             self.note_editor.ChangeValue("")
+            self.note_editor.SetEditable(False)
             self.note_editor.Enable(False)
             self.note_status.SetLabel("")
             self.btn_save_note.Enable(False)
@@ -248,20 +258,22 @@ class NotesPanel(wx.Panel):
             self._active_note_index = idx
             self.note_editor.ChangeValue(self._notes[idx].content)
             self.note_editor.Enable(True)
-            self.btn_save_note.Enable(True)
-            self.btn_del_note.Enable(True)
+            self.note_editor.SetEditable(not self._read_only)
+            self.btn_save_note.Enable(not self._read_only)
+            self.btn_del_note.Enable(not self._read_only)
         else:
             self._active_note_index = -1
             self.note_editor.ChangeValue("")
+            self.note_editor.SetEditable(False)
             self.note_editor.Enable(False)
             self.btn_save_note.Enable(False)
             self.btn_del_note.Enable(False)
 
         self._note_dirty = False
-        self.note_status.SetLabel("")
+        self.note_status.SetLabel("Read-only (Trash)" if self._read_only else "")
 
     def _save_active_note(self, reload_list: bool = True) -> None:
-        if not self._note_dirty:
+        if self._read_only or not self._note_dirty:
             return
         idx = self._active_note_index
         if not (0 <= idx < len(self._notes)):
@@ -283,17 +295,22 @@ class NotesPanel(wx.Panel):
             self._active_note_index = new_idx
             self.note_editor.ChangeValue(self._notes[new_idx].content)
             self.note_editor.Enable(True)
-            self.btn_save_note.Enable(True)
-            self.btn_del_note.Enable(True)
+            self.note_editor.SetEditable(not self._read_only)
+            self.btn_save_note.Enable(not self._read_only)
+            self.btn_del_note.Enable(not self._read_only)
             self._note_dirty = False
-            self.note_status.SetLabel("")
+            self.note_status.SetLabel("Read-only (Trash)" if self._read_only else "")
 
     def _on_note_text_changed(self, event: wx.Event) -> None:
+        if self._read_only:
+            return
         if 0 <= self._active_note_index < len(self._notes):
             self._note_dirty = True
             self.note_status.SetLabel("Unsaved changes...")
 
     def _on_add_note(self, event: wx.Event) -> None:
+        if self._read_only:
+            return
         if self._current_item is None or self._current_item.id is None:
             return
         self._save_active_note(reload_list=True)
@@ -304,12 +321,16 @@ class NotesPanel(wx.Panel):
         self.note_editor.SelectAll()
 
     def _on_save_note(self, event: wx.Event) -> None:
+        if self._read_only:
+            return
         if not self._note_dirty:
             self.note_status.SetLabel("Saved")
             return
         self._save_active_note(reload_list=True)
 
     def _on_delete_note(self, event: wx.Event) -> None:
+        if self._read_only:
+            return
         idx = self.note_list.GetSelection()
         if not (0 <= idx < len(self._notes)):
             return
@@ -321,6 +342,8 @@ class NotesPanel(wx.Panel):
             self._reload_notes(select_index=max(0, idx - 1))
 
     def _on_add_tag(self, event: wx.Event) -> None:
+        if self._read_only:
+            return
         if self._current_item is None or self._current_item.id is None:
             return
         raw_tag = self.tag_input.GetValue().strip()
@@ -334,6 +357,8 @@ class NotesPanel(wx.Panel):
             self.on_tags_changed()
 
     def _on_remove_tag(self, event: wx.Event) -> None:
+        if self._read_only:
+            return
         if self._current_item is None or self._current_item.id is None:
             return
         idx = self.item_tags_list.GetSelection()
@@ -347,6 +372,8 @@ class NotesPanel(wx.Panel):
             self.on_tags_changed()
 
     def _on_collection_toggled(self, event: wx.CommandEvent) -> None:
+        if self._read_only:
+            return
         if (
             self._loading_collections
             or self._current_item is None

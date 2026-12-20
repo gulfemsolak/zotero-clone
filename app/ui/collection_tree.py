@@ -18,6 +18,7 @@ from app.services.search import (
     get_collection_item_counts,
     get_tag_counts,
     get_unfiled_items,
+    normalize_search_text,
 )
 
 TYPE_CHOICES: list[tuple[str, str | None]] = [
@@ -74,16 +75,16 @@ class CollectionSidebarPanel(wx.Panel):
         col_label.SetFont(col_label.GetFont().Bold())
         col_header.Add(col_label, 1, wx.ALIGN_CENTER_VERTICAL)
 
-        self.btn_add_col = wx.Button(self, label="+", size=(28, 24))
+        self.btn_add_col = wx.Button(self, label="+", style=wx.BU_EXACTFIT)
         self.btn_add_col.SetToolTip(
             "New collection (or subcollection if a collection is selected)"
         )
-        self.btn_rename_col = wx.Button(self, label="Rename", size=(58, 24))
-        self.btn_del_col = wx.Button(self, label="Del", size=(38, 24))
+        self.btn_rename_col = wx.Button(self, label="Rename", style=wx.BU_EXACTFIT)
+        self.btn_del_col = wx.Button(self, label="Del", style=wx.BU_EXACTFIT)
 
-        col_header.Add(self.btn_add_col, 0, wx.LEFT, 2)
-        col_header.Add(self.btn_rename_col, 0, wx.LEFT, 2)
-        col_header.Add(self.btn_del_col, 0, wx.LEFT, 2)
+        col_header.Add(self.btn_add_col, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 2)
+        col_header.Add(self.btn_rename_col, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 2)
+        col_header.Add(self.btn_del_col, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 2)
         sizer.Add(col_header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 6)
 
         # --- Nested Collection Tree with Icons ---
@@ -97,9 +98,9 @@ class CollectionSidebarPanel(wx.Panel):
         tag_header = wx.BoxSizer(wx.HORIZONTAL)
         tag_label = wx.StaticText(self, label="Tags")
         tag_label.SetFont(tag_label.GetFont().Bold())
-        self.btn_clear_tags = wx.Button(self, label="Clear", size=(48, 22))
+        self.btn_clear_tags = wx.Button(self, label="Clear", style=wx.BU_EXACTFIT)
         tag_header.Add(tag_label, 1, wx.ALIGN_CENTER_VERTICAL)
-        tag_header.Add(self.btn_clear_tags, 0)
+        tag_header.Add(self.btn_clear_tags, 0, wx.ALIGN_CENTER_VERTICAL)
         sizer.Add(tag_header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
 
         self.tag_list = wx.CheckListBox(self, choices=[])
@@ -186,16 +187,19 @@ class CollectionSidebarPanel(wx.Panel):
 
         # Keep checked tags visible even if count becomes 0 in the current view
         for checked in sorted(previously_checked):
-            if all(k.lower() != checked.lower() for k in tag_counts):
+            if all(
+                normalize_search_text(k) != normalize_search_text(checked)
+                for k in tag_counts
+            ):
                 tag_counts[checked] = 0
 
         self._displayed_tags = list(tag_counts.keys())
         labels = [f"{tag} ({tag_counts[tag]})" for tag in self._displayed_tags]
         self.tag_list.Set(labels)
 
-        checked_lower = {t.lower() for t in previously_checked}
+        checked_lower = {normalize_search_text(t) for t in previously_checked}
         for idx, tag in enumerate(self._displayed_tags):
-            if tag.lower() in checked_lower:
+            if normalize_search_text(tag) in checked_lower:
                 self.tag_list.Check(idx, True)
 
     def _get_checked_tags(self) -> list[str]:
