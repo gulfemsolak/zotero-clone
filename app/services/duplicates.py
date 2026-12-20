@@ -45,7 +45,7 @@ def is_duplicate(a: Item, b: Item) -> bool:
         return isbn_a == isbn_b
     if title_similarity(a.title, b.title) < TITLE_SIMILARITY:
         return False
-    same_year = bool(_year(a.date)) and _year(a.date) == _year(b.date)
+    same_year = bool(extract_year(a.date)) and extract_year(a.date) == extract_year(b.date)
     same_author = bool(_first_author(a)) and _first_author(a) == _first_author(b)
     return same_year or same_author
 
@@ -162,8 +162,14 @@ def _clean_isbn(isbn: str) -> str:
     return normalize_isbn(isbn) or isbn.replace("-", "").replace(" ", "")
 
 
-def _year(date: str) -> str:
-    match = re.search(r"\b(\d{4})\b", date)
+# A 4-digit year 1900-2099 not glued to other digits, so it is found in
+# "2015", "2015-05-27", "27.05.2015" and "27/05/2015" alike.
+_YEAR_IN_DATE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+
+
+def extract_year(date: str | None) -> str:
+    """Return the year in a date string ("27.05.2015" -> "2015"), or ""."""
+    match = _YEAR_IN_DATE.search(date or "")
     return match.group(1) if match else ""
 
 

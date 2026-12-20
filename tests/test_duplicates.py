@@ -215,3 +215,21 @@ def test_notes_and_attachments_survive_empty_trash_after_merge(any_repo):
     assert any_repo.get_item(other) is None
     assert [n.content for n in any_repo.list_notes(keep)] == ["important"]
     assert [a.file_path for a in any_repo.list_attachments(keep)] == ["data/attachments/paper.pdf"]
+
+
+@pytest.mark.parametrize("date", ["2015", "2015-05-27", "27.05.2015", "27/05/2015"])
+def test_extract_year_finds_year_in_all_date_formats(date):
+    assert duplicates.extract_year(date) == "2015"
+
+
+@pytest.mark.parametrize("date", ["", None, "n.d.", "12345", "1850", "05/27"])
+def test_extract_year_returns_empty_without_a_year(date):
+    assert duplicates.extract_year(date) == ""
+
+
+@pytest.mark.parametrize("other", ["2015", "2015-05-27", "27.05.2015", "27/05/2015"])
+def test_same_year_rule_works_across_date_formats(other):
+    a = article("Attention Is All You Need", year="12/06/2015")
+    b = article("Attention is all you need!", year=other)
+    assert is_duplicate(a, b)
+    assert not is_duplicate(a, article("Attention is all you need!", year="12/06/2016"))

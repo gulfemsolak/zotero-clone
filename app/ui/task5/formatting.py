@@ -6,11 +6,10 @@ fetching, parsing or database logic.
 
 from __future__ import annotations
 
-import re
-
 import wx
 
 from app.models import Item
+from app.services.duplicates import extract_year
 from app.services.metadata import approximate_type_name
 
 BORDER = 10  # one spacing value everywhere keeps the dialogs consistent
@@ -55,9 +54,9 @@ def format_authors(item: Item, limit: int = 3) -> str:
 def format_source(item: Item) -> str:
     """Journal (or publisher for books) and year, e.g. 'Nature · 2015'."""
     source = item.publication or item.publisher or item.university
-    # Dates come as "2015-05-27", "2016-06" or "3 January 2017"; show the year.
-    match = re.search(r"\b\d{4}\b", item.date)
-    year = match.group(0) if match else item.date
+    # Dates come as "2015", "2015-05-27", "27.05.2015" or "27/05/2015"; show
+    # the year, or the date as typed if no year can be found in it.
+    year = extract_year(item.date) or item.date
     return " · ".join(part for part in (source, year) if part)
 
 
