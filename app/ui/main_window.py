@@ -267,8 +267,9 @@ class MainWindow(wx.Frame):
         item = self._get_selected_item()
         self._selected_item_id = item.id if item else None
         self.item_form.set_item(item, read_only=self._in_trash)
-        self.notes_panel.set_item(item)
+        self.notes_panel.set_item(item, read_only=self._in_trash)
 
+        
     def _on_item_deselected(self, _event: wx.ListEvent) -> None:
         if self.item_list.GetFirstSelected() == -1:
             self._selected_item_id = None
