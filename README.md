@@ -79,10 +79,10 @@ zotero-clone/
 | # | Module | Owns | Owner |
 |---|--------|------|-------|
 | 1 | Database layer: SQLite schema, real `repository.py`, trash, demo library, search text rule | `app/db/` | Rozerin Yaşar |
-| 2 | Main window: 3-pane layout, item edit form | `app/ui/main_window.py`,  `app/ui/item_form.py`, `app/main.py` | |
-| 3 | Collections, tags, notes, search and filtering | `app/ui/` (collection tree, tag, note and search widgets), `app/services/search.py` if needed | |
+| 2 | Main window: 3-pane layout, item edit form | `app/ui/main_window.py`,  `app/ui/item_form.py`, `app/main.py` | Melda Güngör |
+| 3 | Collections, tags, notes, search and filtering | `app/ui/` (collection tree, tag, note and search widgets), `app/services/search.py` if needed | Feyza Özdemir |
 | 4 | Bibliography (APA, IEEE), BibTeX import/export | `app/services/bibliography.py`, `app/services/bibtex.py` | İkranur Kara |
-| 5 | DOI/ISBN metadata fetch, PDF attachments and metadata extraction, open an item's PDF, duplicate detection | `app/services/identifiers.py`, `app/services/metadata.py`, `app/services/pdf.py`, `app/services/attachments.py`, `app/services/duplicates.py`, `app/ui/task5/` | |
+| 5 | DOI/ISBN metadata fetch, PDF attachments and metadata extraction, open an item's PDF, duplicate detection | `app/services/identifiers.py`, `app/services/metadata.py`, `app/services/pdf.py`, `app/services/attachments.py`, `app/services/duplicates.py`, `app/ui/task5/` | Gülfem Solak |
 
 Tasks 2 and 3 both work in `app/ui/`: use separate files (e.g. `main_window.py`, `item_form.py` for Task 2; `collection_tree.py`, `notes_panel.py` for Task 3).
 
