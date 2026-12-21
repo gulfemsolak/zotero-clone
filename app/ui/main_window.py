@@ -6,7 +6,7 @@ from typing import Any
 
 import wx
 
-
+from app.services import bibliography, bibtex
 from app.services.bibliography import format_bibliography
 from app.services.duplicates import extract_year
 from app.models import ITEM_TYPES, Item
@@ -22,16 +22,7 @@ from app.ui.task5 import (
 )
 
 
-THEME_BG = "#F2F8FB"  
 
-def _apply_bg_color(widget: wx.Window, bg_hex: str) -> None:
-    color = wx.Colour(bg_hex)
-    widget.SetBackgroundColour(color)
-    for child in widget.GetChildren():
-        # Yazı kutuları, butonlar ve açılır menüler beyaz/standart kalsın ki okunaklı olsun
-        if not isinstance(child, (wx.Button, wx.TextCtrl, wx.Choice)):
-            _apply_bg_color(child, bg_hex)
-    widget.Refresh()
 
 def format_creators_short(item: Item) -> str:
     """Format creators compactly for the center item list."""
@@ -67,7 +58,7 @@ class MainWindow(wx.Frame):
         self.sidebar.refresh()
         self.notes_panel.refresh_collections()
         self.Centre()
-        _apply_bg_color(self, THEME_BG)
+        
 
     # --- UI construction ---------------------------------------------------
 
@@ -145,6 +136,7 @@ class MainWindow(wx.Frame):
         pdf_tool = tb.AddTool(wx.ID_ANY, "Import PDF", wx.NullBitmap, "Import PDF files")
         open_tool = tb.AddTool(wx.ID_ANY, "Open PDF", wx.NullBitmap, "Open attached PDF")
         dup_tool = tb.AddTool(wx.ID_ANY, "Duplicates", wx.NullBitmap, "Find duplicate items")
+        bib_tool = tb.AddTool(wx.ID_ANY, "Bibliography", wx.NullBitmap, "Create bibliography from selection")
         tb.AddSeparator()
         del_tool = tb.AddTool(wx.ID_ANY, "Delete", wx.NullBitmap, "Move selected item to Trash")
         restore_tool = tb.AddTool(wx.ID_ANY, "Restore", wx.NullBitmap, "Restore item from Trash")
@@ -155,6 +147,7 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_TOOL, self._on_import_pdfs, pdf_tool)
         self.Bind(wx.EVT_TOOL, self._on_open_pdf, open_tool)
         self.Bind(wx.EVT_TOOL, self._on_show_duplicates, dup_tool)
+        self.Bind(wx.EVT_TOOL, self._on_bibliography_menu, bib_tool)
         self.Bind(wx.EVT_TOOL, self._on_delete_selected, del_tool)
         self.Bind(wx.EVT_TOOL, self._on_restore_selected, restore_tool)
 
@@ -296,25 +289,36 @@ class MainWindow(wx.Frame):
         menu.Destroy()
 
     def _create_new_item(self, item_type: str) -> None:
-        new_id = self.repo.add_item(Item(item_type=item_type, title="Untitled"))
-        self.refresh(select_item_id=new_id)
+        draft = Item(item_type=item_type, title="")
+        self._selected_item_id = None
+        self.item_form.set_item(draft, read_only=False)
+        self.notes_panel.set_item(None)
         self._right_notebook.SetSelection(0)
         self.item_form.focus_title()
-
+      
     def _on_delete_selected(self, _event: wx.CommandEvent) -> None:
-        item = self._get_selected_item()
-        if item is None or item.id is None or self._in_trash:
+        if self._in_trash:
+            return
+        items = self._get_selected_items()
+        if not items:
             return
         self.notes_panel.save_pending_note()
-        self.repo.delete_item(item.id)
+        for item in items:
+            if item.id is not None:
+                self.repo.delete_item(item.id)
         self._selected_item_id = None
         self.refresh()
 
+
     def _on_restore_selected(self, _event: wx.CommandEvent) -> None:
-        item = self._get_selected_item()
-        if item is None or item.id is None or not self._in_trash:
+        if not self._in_trash:
             return
-        self.repo.restore_item(item.id)
+        items = self._get_selected_items()
+        if not items:
+            return
+        for item in items:
+            if item.id is not None:
+                self.repo.restore_item(item.id)
         self._selected_item_id = None
         self.refresh()
 
@@ -350,6 +354,12 @@ class MainWindow(wx.Frame):
             mi_ieee = menu.Append(wx.ID_ANY, "Copy Citation (IEEE)")
             self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("ieee"), mi_ieee)
             menu.AppendSeparator()
+            bib_sub = wx.Menu()
+            mi_bib_apa = bib_sub.Append(wx.ID_ANY, "APA")
+            mi_bib_ieee = bib_sub.Append(wx.ID_ANY, "IEEE")
+            self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("apa"), mi_bib_apa)
+            self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("ieee"), mi_bib_ieee)
+            menu.AppendSubMenu(bib_sub, "Create Bibliography from Selection")
             mi_del = menu.Append(wx.ID_ANY, "Move to Trash")
             self.Bind(wx.EVT_MENU, self._on_delete_selected, mi_del)
         else:
@@ -391,11 +401,6 @@ class MainWindow(wx.Frame):
         item = self._get_selected_item()
         if item is None:
             return
-        try:
-            from app.services import bibliography
-        except ImportError:
-            wx.MessageBox("Bibliography service is not available yet.", "Info", wx.OK, self)
-            return
         formatter = bibliography.format_apa if style == "apa" else bibliography.format_ieee
         text = formatter(item)
         if wx.TheClipboard.Open():
@@ -404,11 +409,6 @@ class MainWindow(wx.Frame):
             self.SetStatusText(f"Copied {style.upper()} citation to clipboard.")
 
     def _on_import_bibtex(self, _event: wx.CommandEvent) -> None:
-        try:
-            from app.services import bibtex
-        except ImportError:
-            wx.MessageBox("BibTeX service is not available yet.", "Info", wx.OK, self)
-            return
         with wx.FileDialog(
             self,
             "Import BibTeX",
@@ -451,10 +451,13 @@ class MainWindow(wx.Frame):
             
 
     def _on_export_bibtex(self, _event: wx.CommandEvent) -> None:
-        try:
-            from app.services import bibtex
-        except ImportError:
-            wx.MessageBox("BibTeX service is not available yet.", "Info", wx.OK, self)
+        if self._in_trash:
+            wx.MessageBox(
+                "Cannot export items from Trash. Switch to Library or a collection first.",
+                "Export BibTeX",
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
             return
         with wx.FileDialog(
             self,
@@ -501,3 +504,13 @@ class MainWindow(wx.Frame):
             self.SetStatusText(
                 f"Copied {style.upper()} bibliography for {len(items)} item(s) to clipboard."
             )
+
+
+    def _on_bibliography_menu(self, _event: wx.CommandEvent) -> None:
+        menu = wx.Menu()
+        mi_apa = menu.Append(wx.ID_ANY, "APA")
+        mi_ieee = menu.Append(wx.ID_ANY, "IEEE")
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("apa"), mi_apa)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("ieee"), mi_ieee)
+        self.PopupMenu(menu)
+        menu.Destroy()

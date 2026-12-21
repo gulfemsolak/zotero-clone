@@ -310,12 +310,19 @@ class ItemFormPanel(wx.ScrolledWindow):
         updated = self._collect_item()
         if updated is None:
             return
-        self.repo.update_item(updated)
+        if updated.id is None:
+            updated.id = self.repo.add_item(updated)
+        else:
+            self.repo.update_item(updated)
         self._current_item = updated
         if self.on_saved and updated.id is not None:
             self.on_saved(updated.id)
 
     def _on_reset(self, _event: wx.CommandEvent) -> None:
-        if self._current_item and self._current_item.id is not None:
+        if self._current_item is None:
+            return
+        if self._current_item.id is not None:
             fresh = self.repo.get_item(self._current_item.id)
             self.set_item(fresh, read_only=self._read_only)
+        else:
+            self.set_item(None)
