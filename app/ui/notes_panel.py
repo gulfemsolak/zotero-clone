@@ -385,11 +385,9 @@ class NotesPanel(wx.Panel):
             for idx in self.collections_checklist.GetCheckedItems()
             if 0 <= idx < len(self._collection_entries)
         ]
-        updated = set_item_collections(self.repo, self._current_item.id, selected_ids)
+        set_item_collections(self.repo, self._current_item.id, selected_ids)
         if self.on_collections_changed is not None:
             self.on_collections_changed()
-        else:
-            print(f"[Collections] item={self._current_item.id} -> {updated}")
 
 
 if __name__ == "__main__":

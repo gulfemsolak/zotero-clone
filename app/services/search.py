@@ -9,8 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.models import Collection, Item
-
 from app.db.text_search import fold_for_search
 from app.models import Collection, Item
 

@@ -29,6 +29,88 @@ TYPE_CHOICES: list[tuple[str, str | None]] = [
     ("Thesis", "thesis"),
 ]
 
+def _make_tree_icon(kind: str, size: int = 16) -> wx.Bitmap:
+    """Draw a 16x16 high-contrast icon visible in both Light and Dark mode."""
+    bmp = wx.Bitmap.FromRGBA(size, size, 0, 0, 0, 0)
+    dc = wx.MemoryDC(bmp)
+    try:
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is None:
+            return bmp
+
+        if kind == "library":
+            roof = gc.CreatePath()
+            roof.MoveToPoint(8, 2)
+            roof.AddLineToPoint(14, 7.5)
+            roof.AddLineToPoint(2, 7.5)
+            roof.CloseSubpath()
+            gc.SetPen(wx.Pen(wx.Colour(37, 99, 235), 1))
+            gc.SetBrush(wx.Brush(wx.Colour(59, 130, 246)))
+            gc.DrawPath(roof)
+
+            gc.SetBrush(wx.Brush(wx.Colour(96, 165, 250)))
+            gc.DrawRectangle(3.5, 7.5, 9, 6.5)
+
+            gc.SetPen(wx.TRANSPARENT_PEN)
+            gc.SetBrush(wx.Brush(wx.Colour(239, 246, 255)))
+            gc.DrawRectangle(6.8, 10, 2.4, 4)
+
+        elif kind == "folder":
+            gc.SetPen(wx.Pen(wx.Colour(180, 83, 9), 1))
+            gc.SetBrush(wx.Brush(wx.Colour(217, 119, 6)))
+            gc.DrawRoundedRectangle(1.5, 3, 6, 3, 1)
+
+            gc.SetBrush(wx.Brush(wx.Colour(245, 158, 11)))
+            gc.DrawRoundedRectangle(1.5, 4.8, 13, 8.7, 1.5)
+
+        elif kind == "folder_open":
+            gc.SetPen(wx.Pen(wx.Colour(180, 83, 9), 1))
+            gc.SetBrush(wx.Brush(wx.Colour(217, 119, 6)))
+            gc.DrawRoundedRectangle(1.5, 3, 5.5, 3, 1)
+            gc.DrawRoundedRectangle(1.5, 4.5, 12, 8.5, 1.2)
+
+            flap = gc.CreatePath()
+            flap.MoveToPoint(1.5, 13.2)
+            flap.AddLineToPoint(3.2, 7.2)
+            flap.AddLineToPoint(14.5, 7.2)
+            flap.AddLineToPoint(12.8, 13.2)
+            flap.CloseSubpath()
+            gc.SetBrush(wx.Brush(wx.Colour(251, 191, 36)))
+            gc.DrawPath(flap)
+
+        elif kind == "unfiled":
+            gc.SetPen(wx.Pen(wx.Colour(100, 116, 139), 1))
+            gc.SetBrush(wx.Brush(wx.Colour(226, 232, 240)))
+            gc.DrawRoundedRectangle(3, 1.5, 10, 13, 1.2)
+
+            gc.SetPen(wx.Pen(wx.Colour(71, 85, 105), 1))
+            gc.StrokeLine(5.2, 5.5, 10.8, 5.5)
+            gc.StrokeLine(5.2, 8.2, 10.8, 8.2)
+            gc.StrokeLine(5.2, 10.9, 8.8, 10.9)
+
+        elif kind == "trash":
+            gc.SetPen(wx.Pen(wx.Colour(220, 38, 38), 1))
+            gc.StrokeLine(6, 2.5, 10, 2.5)
+            gc.SetPen(wx.Pen(wx.Colour(220, 38, 38), 2))
+            gc.StrokeLine(3, 4.2, 13, 4.2)
+
+            bin_path = gc.CreatePath()
+            bin_path.MoveToPoint(4, 4.8)
+            bin_path.AddLineToPoint(12, 4.8)
+            bin_path.AddLineToPoint(11, 13.8)
+            bin_path.AddLineToPoint(5, 13.8)
+            bin_path.CloseSubpath()
+            gc.SetPen(wx.Pen(wx.Colour(220, 38, 38), 1))
+            gc.SetBrush(wx.Brush(wx.Colour(252, 165, 165)))
+            gc.DrawPath(bin_path)
+
+            gc.StrokeLine(6.8, 6.8, 7.1, 12)
+            gc.StrokeLine(9.2, 6.8, 8.9, 12)
+
+        del gc
+    finally:
+        dc.SelectObject(wx.NullBitmap)
+    return bmp
 
 class CollectionSidebarPanel(wx.Panel):
     """Left pane with search/type filters, nested collection tree, and tag selector."""
