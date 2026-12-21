@@ -28,13 +28,39 @@ TYPE_COLOURS = {
     "thesis": wx.Colour(117, 80, 123),
 }
 
-OK_COLOUR = wx.Colour(46, 125, 50)
-ERROR_COLOUR = wx.Colour(198, 40, 40)
 WARNING_BACKGROUND = wx.Colour(255, 243, 196)
 # The warning background is always light, so its text must always be dark,
 # even when the system uses dark mode.
 WARNING_TEXT = wx.Colour(80, 60, 0)
 DIFFERENT_BACKGROUND = wx.Colour(255, 236, 179)
+
+
+def _is_dark() -> bool:
+    return wx.SystemSettings.GetAppearance().IsDark()
+
+
+def text_colour() -> wx.Colour:
+    """The normal text colour of the current appearance (light or dark)."""
+    return wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOWTEXT)
+
+
+def ok_colour() -> wx.Colour:
+    """Green for success; a lighter green in dark mode so it stays readable."""
+    return wx.Colour(129, 199, 132) if _is_dark() else wx.Colour(46, 125, 50)
+
+
+def error_colour() -> wx.Colour:
+    """Red for errors; a lighter red in dark mode so it stays readable."""
+    return wx.Colour(239, 154, 154) if _is_dark() else wx.Colour(198, 40, 40)
+
+
+def make_secondary(label: wx.StaticText) -> None:
+    """Secondary text: normal text colour (readable in both modes), smaller font.
+
+    The system grey (GRAYTEXT) is too faint on dark backgrounds.
+    """
+    label.SetForegroundColour(text_colour())
+    label.SetFont(label.GetFont().Smaller())
 
 
 def format_authors(item: Item, limit: int = 3) -> str:

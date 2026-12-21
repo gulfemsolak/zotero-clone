@@ -14,6 +14,7 @@ from app.ui.task5.formatting import (
     format_source,
     format_type_note,
     make_badge,
+    make_secondary,
     set_badge,
 )
 
@@ -28,18 +29,15 @@ class PreviewCard(wx.Panel):
         super().__init__(parent, style=wx.BORDER_THEME)
         self.cover = wx.StaticBitmap(self)
         self.badge = make_badge(self, "journalArticle")
-        # Grey note next to the badge when the type is only approximate.
+        # Small note next to the badge when the type is only approximate.
         self.type_note = wx.StaticText(self)
-        self.type_note.SetForegroundColour(
-            wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
-        self.type_note.SetFont(self.type_note.GetFont().Smaller())
+        make_secondary(self.type_note)
         self.title = wx.StaticText(self)
         self.title.SetFont(self.title.GetFont().Larger().Bold())
         self.authors = wx.StaticText(self)
         self.source = wx.StaticText(self)
         self.identifier = wx.StaticText(self)
-        self.identifier.SetForegroundColour(
-            wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+        make_secondary(self.identifier)
         self._build_layout()
 
     def _build_layout(self) -> None:

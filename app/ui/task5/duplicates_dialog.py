@@ -9,7 +9,13 @@ import wx
 
 from app.models import Creator, Item
 from app.services.duplicates import find_all_duplicates, merge_items
-from app.ui.task5.formatting import BORDER, DIFFERENT_BACKGROUND, TYPE_LABELS, WARNING_TEXT
+from app.ui.task5.formatting import (
+    BORDER,
+    DIFFERENT_BACKGROUND,
+    TYPE_LABELS,
+    WARNING_TEXT,
+    make_secondary,
+)
 
 FIELD_COLUMN_WIDTH = 100
 
@@ -84,7 +90,7 @@ class DuplicatesDialog(wx.Dialog):
         hint = wx.StaticText(self, label="Highlighted rows differ. Empty fields of the kept "
                                          "item are filled from the other, and its notes and PDFs "
                                          "move to the kept item; the other goes to the trash.")
-        hint.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+        make_secondary(hint)
         hint.Wrap(480)
 
         right = wx.BoxSizer(wx.VERTICAL)

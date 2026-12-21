@@ -15,7 +15,7 @@ import wx
 from app.services.pdf import (
     STEP_FETCH, STEP_NO_DOI, STEP_OWN_INFO, STEP_SAVE, STEP_SEARCH, STEPS, PdfAddOutcome,
     PdfImportError, PdfImportResult, import_pdf, save_imported_pdf)
-from app.ui.task5.formatting import BORDER, OK_COLOUR
+from app.ui.task5.formatting import BORDER, ok_colour, text_colour
 
 
 class PdfDropTarget(wx.FileDropTarget):
@@ -132,11 +132,11 @@ class PdfImportDialog(wx.Dialog):
         self.Layout()
 
     def _set_step_state(self, position: int, state: str, text: str = "") -> None:
-        """state: "done" (green tick), "skipped" (grey dash), "current" or "todo"."""
+        """state: "done" (green tick), "skipped" (dash), "current" or "todo"."""
         mark, label = self.step_marks[position], self.step_labels[position]
         label.SetLabelText(text or STEPS[position])
         mark.SetLabelText({"done": "✔", "skipped": "–", "current": "→", "todo": ""}[state])
-        colour = {"done": OK_COLOUR, "skipped": wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT)}
+        colour = {"done": ok_colour(), "skipped": text_colour()}
         mark.SetForegroundColour(colour.get(state, label.GetForegroundColour()))
         font = label.GetFont()
         font.SetWeight(wx.FONTWEIGHT_BOLD if state == "current" else wx.FONTWEIGHT_NORMAL)

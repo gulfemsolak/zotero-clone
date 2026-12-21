@@ -13,7 +13,13 @@ from app.models import Item
 from app.services import metadata
 from app.services.duplicates import find_duplicate
 from app.services.identifiers import detect_identifier
-from app.ui.task5.formatting import BORDER, ERROR_COLOUR, OK_COLOUR, make_warning_bar
+from app.ui.task5.formatting import (
+    BORDER,
+    error_colour,
+    make_warning_bar,
+    ok_colour,
+    text_colour,
+)
 from app.ui.task5.preview_card import PreviewCard
 
 
@@ -52,7 +58,7 @@ class AddByIdentifierDialog(wx.Dialog):
         self.spinner.Hide()
         self.detected = wx.StaticText(self, label=" ")
         self.error = wx.StaticText(self)
-        self.error.SetForegroundColour(ERROR_COLOUR)
+        self.error.SetForegroundColour(error_colour())
 
         self.warning, self.warning_text = make_warning_bar(self)
         self.preview = PreviewCard(self)
@@ -102,11 +108,11 @@ class AddByIdentifierDialog(wx.Dialog):
         if self._item is not None:
             self._clear_result()
         if not text:
-            self._set_detected(" ", wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+            self._set_detected(" ", text_colour())
         elif kind:
-            self._set_detected(f"✔ {kind.upper()} detected", OK_COLOUR)
+            self._set_detected(f"✔ {kind.upper()} detected", ok_colour())
         else:
-            self._set_detected("Not a valid DOI or ISBN", ERROR_COLOUR)
+            self._set_detected("Not a valid DOI or ISBN", error_colour())
 
     def on_fetch(self, event: wx.CommandEvent) -> None:
         """Start fetching in a background thread so the window never freezes."""
