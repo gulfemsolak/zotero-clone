@@ -50,6 +50,7 @@ class MainWindow(wx.Frame):
         self._build_menu_bar()
         self._build_toolbar()
         self._build_panes()
+        self._update_action_states()
         self.CreateStatusBar()
 
         self.Bind(wx.EVT_CLOSE, self._on_close)
@@ -109,37 +110,50 @@ class MainWindow(wx.Frame):
 
         # Tools menu
         tools_menu = wx.Menu()
-        open_pdf_mi = tools_menu.Append(wx.ID_ANY, "&Open PDF\tCtrl+O")
-        self.Bind(wx.EVT_MENU, self._on_open_pdf, open_pdf_mi)
+        self._open_pdf_mi = tools_menu.Append(wx.ID_ANY, "&Open PDF\tCtrl+O")
+        self.Bind(wx.EVT_MENU, self._on_open_pdf, self._open_pdf_mi)
 
         tools_menu.AppendSeparator()
-        apa_mi = tools_menu.Append(wx.ID_ANY, "Copy Citation (&APA)")
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("apa"), apa_mi)
+        self._apa_mi = tools_menu.Append(wx.ID_ANY, "Copy Citation (&APA)")
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("apa"), self._apa_mi)
 
-        ieee_mi = tools_menu.Append(wx.ID_ANY, "Copy Citation (&IEEE)")
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("ieee"), ieee_mi)
+        self._ieee_mi = tools_menu.Append(wx.ID_ANY, "Copy Citation (&IEEE)")
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("ieee"), self._ieee_mi)
         tools_menu.AppendSeparator()
         bib_menu = wx.Menu()
         bib_apa_mi = bib_menu.Append(wx.ID_ANY, "&APA")
         bib_ieee_mi = bib_menu.Append(wx.ID_ANY, "&IEEE")
         self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("apa"), bib_apa_mi)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("ieee"), bib_ieee_mi)
-        tools_menu.AppendSubMenu(bib_menu, "Create &Bibliography from Selection")
+        self._bib_sub_mi = tools_menu.AppendSubMenu(
+            bib_menu, "Create &Bibliography from Selection"
+        )
         menubar.Append(tools_menu, "&Tools")
 
         self.SetMenuBar(menubar)
 
     def _build_toolbar(self) -> None:
-        tb = self.CreateToolBar(style=wx.TB_HORIZONTAL | wx.TB_TEXT | wx.TB_NOICONS)
-        new_tool = tb.AddTool(wx.ID_ANY, "+ New Item", wx.NullBitmap, "Create a new item")
-        doi_tool = tb.AddTool(wx.ID_ANY, "DOI / ISBN", wx.NullBitmap, "Add by DOI or ISBN")
-        pdf_tool = tb.AddTool(wx.ID_ANY, "Import PDF", wx.NullBitmap, "Import PDF files")
-        open_tool = tb.AddTool(wx.ID_ANY, "Open PDF", wx.NullBitmap, "Open attached PDF")
-        dup_tool = tb.AddTool(wx.ID_ANY, "Duplicates", wx.NullBitmap, "Find duplicate items")
-        bib_tool = tb.AddTool(wx.ID_ANY, "Bibliography", wx.NullBitmap, "Create bibliography from selection")
+        tb = self.CreateToolBar(style=wx.TB_HORIZONTAL | wx.TB_TEXT)
+        self._toolbar = tb
+        icon_size = (16, 16)
+
+        def art(art_id: str) -> wx.Bitmap:
+            return wx.ArtProvider.GetBitmap(art_id, wx.ART_TOOLBAR, icon_size)
+
+        new_tool = tb.AddTool(wx.ID_ANY, "New Item", art(wx.ART_NEW), "Create a new item")
+        doi_tool = tb.AddTool(wx.ID_ANY, "DOI / ISBN", art(wx.ART_PLUS), "Add by DOI or ISBN")
+        pdf_tool = tb.AddTool(wx.ID_ANY, "Import PDF", art(wx.ART_FILE_OPEN), "Import PDF files")
+        open_tool = tb.AddTool(wx.ID_ANY, "Open PDF", art(wx.ART_NORMAL_FILE), "Open attached PDF")
+        dup_tool = tb.AddTool(wx.ID_ANY, "Duplicates", art(wx.ART_FIND), "Find duplicate items")
+        bib_tool = tb.AddTool(wx.ID_ANY, "Bibliography", art(wx.ART_COPY), "Create bibliography from selection")
         tb.AddSeparator()
-        del_tool = tb.AddTool(wx.ID_ANY, "Delete", wx.NullBitmap, "Move selected item to Trash")
-        restore_tool = tb.AddTool(wx.ID_ANY, "Restore", wx.NullBitmap, "Restore item from Trash")
+        del_tool = tb.AddTool(wx.ID_ANY, "Delete", art(wx.ART_DELETE), "Move selected item to Trash")
+        restore_tool = tb.AddTool(wx.ID_ANY, "Restore", art(wx.ART_UNDO), "Restore item from Trash")
+
+        self._open_tool_id = open_tool.GetId()
+        self._bib_tool_id = bib_tool.GetId()
+        self._del_tool_id = del_tool.GetId()
+        self._restore_tool_id = restore_tool.GetId()
         tb.Realize()
 
         self.Bind(wx.EVT_TOOL, self._on_new_item_menu, new_tool)
@@ -150,6 +164,7 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_TOOL, self._on_bibliography_menu, bib_tool)
         self.Bind(wx.EVT_TOOL, self._on_delete_selected, del_tool)
         self.Bind(wx.EVT_TOOL, self._on_restore_selected, restore_tool)
+       
 
     def _build_panes(self) -> None:
         # Outer splitter: [Left Sidebar] | [Center + Right]
@@ -254,6 +269,8 @@ class MainWindow(wx.Frame):
             self.item_form.set_item(None)
             self.notes_panel.set_item(None)
 
+        self._update_action_states()
+
         mode = "Trash" if in_trash else "Library"
         self.SetStatusText(f"{mode}: {len(items)} item(s)")
 
@@ -268,6 +285,7 @@ class MainWindow(wx.Frame):
         self._selected_item_id = item.id if item else None
         self.item_form.set_item(item, read_only=self._in_trash)
         self.notes_panel.set_item(item, read_only=self._in_trash)
+        self._update_action_states()
 
         
     def _on_item_deselected(self, _event: wx.ListEvent) -> None:
@@ -275,6 +293,28 @@ class MainWindow(wx.Frame):
             self._selected_item_id = None
             self.item_form.set_item(None)
             self.notes_panel.set_item(None)
+            self._update_action_states()
+
+    def _update_action_states(self) -> None:
+        has_selection = self.item_list.GetFirstSelected() != -1
+        in_trash = self._in_trash
+
+        can_delete = has_selection and not in_trash
+        can_restore = has_selection and in_trash
+        can_open = has_selection and not in_trash
+        can_cite = has_selection and not in_trash
+
+        self._delete_mi.Enable(can_delete)
+        self._restore_mi.Enable(can_restore)
+        self._open_pdf_mi.Enable(can_open)
+        self._apa_mi.Enable(can_cite)
+        self._ieee_mi.Enable(can_cite)
+        self._bib_sub_mi.Enable(can_cite)
+
+        self._toolbar.EnableTool(self._del_tool_id, can_delete)
+        self._toolbar.EnableTool(self._restore_tool_id, can_restore)
+        self._toolbar.EnableTool(self._open_tool_id, can_open)
+        self._toolbar.EnableTool(self._bib_tool_id, can_cite)
 
     def _on_item_saved(self, item_id: int) -> None:
         self.refresh(select_item_id=item_id)
