@@ -9,6 +9,7 @@ import wx
 from app.services import bibliography, bibtex
 from app.services.bibliography import format_bibliography
 from app.services.duplicates import extract_year
+from app.db.text_search import fold_for_search
 from app.models import ITEM_TYPES, Item
 from app.ui.collection_tree import CollectionSidebarPanel
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
@@ -20,8 +21,6 @@ from app.ui.task5 import (
     open_item_pdf,
     show_duplicates,
 )
-
-
 
 
 def format_creators_short(item: Item) -> str:
@@ -46,6 +45,10 @@ class MainWindow(wx.Frame):
         self._items: list[Item] = []
         self._in_trash: bool = False
         self._selected_item_id: int | None = None
+        self._sort_col: int | None = None
+        self._sort_desc: bool = False
+        self._column_titles = ("Title", "Creator", "Year", "Type", "Publication")
+        self._suppress_selection_events: bool = False
 
         self._build_menu_bar()
         self._build_toolbar()
@@ -59,7 +62,6 @@ class MainWindow(wx.Frame):
         self.sidebar.refresh()
         self.notes_panel.refresh_collections()
         self.Centre()
-        
 
     # --- UI construction ---------------------------------------------------
 
@@ -164,7 +166,6 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_TOOL, self._on_bibliography_menu, bib_tool)
         self.Bind(wx.EVT_TOOL, self._on_delete_selected, del_tool)
         self.Bind(wx.EVT_TOOL, self._on_restore_selected, restore_tool)
-       
 
     def _build_panes(self) -> None:
         # Outer splitter: [Left Sidebar] | [Center + Right]
@@ -181,7 +182,7 @@ class MainWindow(wx.Frame):
             self.repo,
             on_items_changed=self.update_item_list,
         )
-        
+
         # Center pane (Item list)
         self.item_list = wx.ListCtrl(
             self._inner_splitter,
@@ -197,6 +198,7 @@ class MainWindow(wx.Frame):
         self.item_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._on_item_deselected)
         self.item_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_open_pdf)
         self.item_list.Bind(wx.EVT_CONTEXT_MENU, self._on_list_context_menu)
+        self.item_list.Bind(wx.EVT_LIST_COL_CLICK, self._on_column_click)
 
         # Task 5: Drag-and-drop PDFs onto item list
         self.item_list.SetDropTarget(PdfDropTarget(self, self.repo, on_added=self.refresh))
@@ -233,37 +235,49 @@ class MainWindow(wx.Frame):
         self.sidebar.refresh()
         self.notes_panel.refresh_collections()
 
-
-
     def update_item_list(self, items: list[Item], in_trash: bool = False) -> None:
         """Populate the center list from sidebar filter results."""
         if not hasattr(self, "item_list") or not hasattr(self, "notes_panel"):
             return
-        self._items = items
+        self._items = list(items)
         self._in_trash = in_trash
+        if self._sort_col is not None:
+            self._items = self._get_sorted_items(self._items, self._sort_col, self._sort_desc)
+        self._populate_item_rows()
+
+    def _populate_item_rows(self, reload_selected: bool = True) -> None:
         prev_id = self._selected_item_id
-
-        self.item_list.Freeze()
-        self.item_list.DeleteAllItems()
         selected_row = -1
+        selected_item: Item | None = None
 
-        for idx, item in enumerate(items):
-            row = self.item_list.InsertItem(idx, item.title)
-            self.item_list.SetItem(row, 1, format_creators_short(item))
-            self.item_list.SetItem(row, 2, extract_year(item.date) if item.date else "")
-            self.item_list.SetItem(row, 3, ITEM_TYPE_LABELS.get(item.item_type, item.item_type))
-            self.item_list.SetItem(row, 4, item.publication or item.publisher or item.university)
-            if item.id is not None:
-                self.item_list.SetItemData(row, item.id)
-                if item.id == prev_id:
-                    selected_row = row
-                   
+        self._suppress_selection_events = True
+        self.item_list.Freeze()
+        try:
+            self.item_list.DeleteAllItems()
 
-        self.item_list.Thaw()
+            for idx, item in enumerate(self._items):
+                row = self.item_list.InsertItem(idx, item.title)
+                self.item_list.SetItem(row, 1, format_creators_short(item))
+                self.item_list.SetItem(row, 2, extract_year(item.date) if item.date else "")
+                self.item_list.SetItem(row, 3, ITEM_TYPE_LABELS.get(item.item_type, item.item_type))
+                self.item_list.SetItem(row, 4, item.publication or item.publisher or item.university)
+                if item.id is not None:
+                    self.item_list.SetItemData(row, item.id)
+                    if item.id == prev_id:
+                        selected_row = row
+                        selected_item = item
 
-        if selected_row != -1:
-            self.item_list.Select(selected_row)
+            if selected_row != -1:
+                self.item_list.Select(selected_row)
+        finally:
+            self.item_list.Thaw()
+            self._suppress_selection_events = False
+
+        if selected_row != -1 and selected_item is not None:
             self.item_list.EnsureVisible(selected_row)
+            if reload_selected:
+                self.item_form.set_item(selected_item, read_only=self._in_trash)
+                self.notes_panel.set_item(selected_item, read_only=self._in_trash)
         else:
             self._selected_item_id = None
             self.item_form.set_item(None)
@@ -271,8 +285,73 @@ class MainWindow(wx.Frame):
 
         self._update_action_states()
 
-        mode = "Trash" if in_trash else "Library"
-        self.SetStatusText(f"{mode}: {len(items)} item(s)")
+        mode = "Trash" if self._in_trash else "Library"
+        status = f"{mode}: {len(self._items)} item(s)"
+        count = self.item_list.GetSelectedItemCount()
+        if count > 0:
+            status += f" — {count} selected"
+        self.SetStatusText(status)
+
+    def _on_column_click(self, event: wx.ListEvent) -> None:
+        col = event.GetColumn()
+        if col < 0 or col >= len(self._column_titles):
+            return
+        if self._sort_col == col:
+            self._sort_desc = not self._sort_desc
+        else:
+            self._sort_col = col
+            self._sort_desc = False
+
+        self._update_column_headers()
+        self._items = self._get_sorted_items(self._items, self._sort_col, self._sort_desc)
+        self._populate_item_rows(reload_selected=False)
+
+    def _update_column_headers(self) -> None:
+        for idx, base_title in enumerate(self._column_titles):
+            if idx == self._sort_col:
+                arrow = " ▼" if self._sort_desc else " ▲"
+                label = f"{base_title}{arrow}"
+            else:
+                label = base_title
+            col_item = wx.ListItem()
+            col_item.SetMask(wx.LIST_MASK_TEXT)
+            col_item.SetText(label)
+            self.item_list.SetColumn(idx, col_item)
+
+    def _get_sorted_items(self, items: list[Item], col: int, desc: bool) -> list[Item]:
+        if col == 2:  # Year (numeric; missing years stay at the bottom)
+            with_year: list[tuple[int, Item]] = []
+            without_year: list[Item] = []
+            for item in items:
+                year_str = extract_year(item.date) if item.date else ""
+                if year_str.isdigit():
+                    with_year.append((int(year_str), item))
+                else:
+                    without_year.append(item)
+            with_year.sort(key=lambda pair: pair[0], reverse=desc)
+            return [item for _year, item in with_year] + without_year
+
+        def text_value(item: Item) -> str:
+            if col == 0:
+                return item.title or ""
+            if col == 1:
+                return format_creators_short(item)
+            if col == 3:
+                return ITEM_TYPE_LABELS.get(item.item_type, item.item_type)
+            if col == 4:
+                return item.publication or item.publisher or item.university or ""
+            return ""
+
+        non_empty: list[tuple[str, Item]] = []
+        empty: list[Item] = []
+        for item in items:
+            folded = fold_for_search(text_value(item).strip())
+            if folded:
+                non_empty.append((folded, item))
+            else:
+                empty.append(item)
+        non_empty.sort(key=lambda pair: pair[0], reverse=desc)
+        return [item for _key, item in non_empty] + empty
 
     def _get_selected_item(self) -> Item | None:
         row = self.item_list.GetFirstSelected()
@@ -281,40 +360,56 @@ class MainWindow(wx.Frame):
         return self._items[row]
 
     def _on_item_selected(self, _event: wx.ListEvent) -> None:
-        item = self._get_selected_item()
-        self._selected_item_id = item.id if item else None
-        self.item_form.set_item(item, read_only=self._in_trash)
-        self.notes_panel.set_item(item, read_only=self._in_trash)
-        self._update_action_states()
+        self._sync_selection_state()
 
-        
     def _on_item_deselected(self, _event: wx.ListEvent) -> None:
-        if self.item_list.GetFirstSelected() == -1:
+        self._sync_selection_state()
+
+    def _sync_selection_state(self) -> None:
+        if self._suppress_selection_events:
+            return
+        count = self.item_list.GetSelectedItemCount()
+        mode = "Trash" if self._in_trash else "Library"
+
+        if count == 1:
+            item = self._get_selected_item()
+            self._selected_item_id = item.id if item else None
+            self.item_form.set_item(item, read_only=self._in_trash)
+            self.notes_panel.set_item(item, read_only=self._in_trash)
+        else:
             self._selected_item_id = None
             self.item_form.set_item(None)
             self.notes_panel.set_item(None)
-            self._update_action_states()
+
+        status = f"{mode}: {len(self._items)} item(s)"
+        if count > 0:
+            status += f" — {count} selected"
+        self.SetStatusText(status)
+        self._update_action_states()
 
     def _update_action_states(self) -> None:
-        has_selection = self.item_list.GetFirstSelected() != -1
+        count = self.item_list.GetSelectedItemCount()
+        has_selection = count > 0
+        single_selection = count == 1
         in_trash = self._in_trash
 
         can_delete = has_selection and not in_trash
         can_restore = has_selection and in_trash
-        can_open = has_selection and not in_trash
-        can_cite = has_selection and not in_trash
+        can_open = single_selection and not in_trash
+        can_single_cite = single_selection and not in_trash
+        can_bib = has_selection and not in_trash
 
         self._delete_mi.Enable(can_delete)
         self._restore_mi.Enable(can_restore)
         self._open_pdf_mi.Enable(can_open)
-        self._apa_mi.Enable(can_cite)
-        self._ieee_mi.Enable(can_cite)
-        self._bib_sub_mi.Enable(can_cite)
+        self._apa_mi.Enable(can_single_cite)
+        self._ieee_mi.Enable(can_single_cite)
+        self._bib_sub_mi.Enable(can_bib)
 
         self._toolbar.EnableTool(self._del_tool_id, can_delete)
         self._toolbar.EnableTool(self._restore_tool_id, can_restore)
         self._toolbar.EnableTool(self._open_tool_id, can_open)
-        self._toolbar.EnableTool(self._bib_tool_id, can_cite)
+        self._toolbar.EnableTool(self._bib_tool_id, can_bib)
 
     def _on_item_saved(self, item_id: int) -> None:
         self.refresh(select_item_id=item_id)
@@ -336,7 +431,7 @@ class MainWindow(wx.Frame):
         self.notes_panel.set_item(None)
         self._right_notebook.SetSelection(0)
         self.item_form.focus_title()
-      
+
     def _on_delete_selected(self, _event: wx.CommandEvent) -> None:
         if self._in_trash:
             return
@@ -349,7 +444,6 @@ class MainWindow(wx.Frame):
                 self.repo.delete_item(item.id)
         self._selected_item_id = None
         self.refresh()
-
 
     def _on_restore_selected(self, _event: wx.CommandEvent) -> None:
         if not self._in_trash:
@@ -489,7 +583,6 @@ class MainWindow(wx.Frame):
                 wx.OK | wx.ICON_ERROR,
                 self,
             )
-            
 
     def _on_export_bibtex(self, _event: wx.CommandEvent) -> None:
         if self._in_trash:
@@ -519,8 +612,6 @@ class MainWindow(wx.Frame):
         self.notes_panel.save_pending_note()
         event.Skip()
 
-
-
     def _get_selected_items(self) -> list[Item]:
         items: list[Item] = []
         idx = self.item_list.GetFirstSelected()
@@ -531,7 +622,6 @@ class MainWindow(wx.Frame):
                 items.append(item)
             idx = self.item_list.GetNextSelected(idx)
         return items
-
 
     def _on_create_bibliography(self, style: str) -> None:
         items = self._get_selected_items()
@@ -545,7 +635,6 @@ class MainWindow(wx.Frame):
             self.SetStatusText(
                 f"Copied {style.upper()} bibliography for {len(items)} item(s) to clipboard."
             )
-
 
     def _on_bibliography_menu(self, _event: wx.CommandEvent) -> None:
         menu = wx.Menu()
