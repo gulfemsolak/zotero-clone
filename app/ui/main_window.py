@@ -158,7 +158,7 @@ class MainWindow(wx.Frame):
 
         # Inner splitter: [Center Item List] | [Right Detail Notebook]
         self._inner_splitter = wx.SplitterWindow(self._outer_splitter, style=wx.SP_LIVE_UPDATE)
-        self._inner_splitter.SetMinimumPaneSize(260)
+        self._inner_splitter.SetMinimumPaneSize(340)
 
         # Left pane (Task 3)
         self.sidebar = CollectionSidebarPanel(
@@ -202,9 +202,9 @@ class MainWindow(wx.Frame):
         self.sidebar.on_collections_changed = self.notes_panel.refresh_collections
 
         self._right_notebook.AddPage(self.item_form, "Info")
-        self._right_notebook.AddPage(self.notes_panel, "Notes & Tags")
+        self._right_notebook.AddPage(self.notes_panel, "Notes && Tags")
 
-        self._inner_splitter.SplitVertically(self.item_list, self._right_notebook, 540)
+        self._inner_splitter.SplitVertically(self.item_list, self._right_notebook, 460)
         self._inner_splitter.SetSashGravity(0.6)
         self._outer_splitter.SplitVertically(self.sidebar, self._inner_splitter, 250)
         self._outer_splitter.SetSashGravity(0.0)
