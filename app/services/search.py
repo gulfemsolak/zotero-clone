@@ -6,11 +6,19 @@ module as an argument so fake_repository and SQLite repository are interchangeab
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.db.text_search import fold_for_search
 from app.models import Collection, Item
+
+_OP_PATTERN = re.compile(
+    r'(?<!\S)(-?)(author|creator|title|tag|type|year|has):(?:"([^"]+)"|(\S+))',
+    re.IGNORECASE,
+)
+_YEAR_RE = re.compile(r"\b(\d{4})\b")
+
 
 @dataclass
 class CollectionNode:
@@ -122,11 +130,138 @@ def get_tag_counts(items: list[Item]) -> dict[str, int]:
     }
 
 
+def _extract_year_int(date_str: str | None) -> int | None:
+    if not date_str:
+        return None
+    match = _YEAR_RE.search(date_str)
+    return int(match.group(1)) if match else None
+
+
+def _matches_year_spec(item: Item, spec: str) -> bool:
+    year = _extract_year_int(item.date)
+    cleaned = spec.strip().lower()
+    if cleaned in ("none", "missing", "empty"):
+        return year is None
+    if year is None:
+        return False
+
+    range_match = re.fullmatch(r"(\d{4})-(\d{4})", cleaned)
+    if range_match:
+        low, high = int(range_match.group(1)), int(range_match.group(2))
+        return min(low, high) <= year <= max(low, high)
+
+    cmp_match = re.fullmatch(r"(>=|<=|>|<)?(\d{4})", cleaned)
+    if not cmp_match:
+        return False
+    op, target_str = cmp_match.group(1), cmp_match.group(2)
+    target = int(target_str)
+    if op == ">":
+        return year > target
+    if op == ">=":
+        return year >= target
+    if op == "<":
+        return year < target
+    if op == "<=":
+        return year <= target
+    return year == target
+
+
+def _item_has_pdf(repo: Any, item: Item) -> bool:
+    if item.id is not None and hasattr(repo, "list_attachments"):
+        try:
+            attachments = repo.list_attachments(item.id)
+            if attachments:
+                return True
+        except Exception:
+            pass
+    return bool(getattr(item, "pdf_path", None))
+
+
+def _matches_has_spec(repo: Any, item: Item, spec: str) -> bool:
+    kind = fold_for_search(spec.strip())
+    if kind in ("note", "notes"):
+        return bool(item.id is not None and repo.list_notes(item.id))
+    if kind in ("tag", "tags"):
+        return bool(item.tags)
+    if kind == "pdf":
+        return _item_has_pdf(repo, item)
+    if kind == "doi":
+        return bool((item.doi or "").strip())
+    if kind == "isbn":
+        return bool((item.isbn or "").strip())
+    if kind == "url":
+        return bool((getattr(item, "url", "") or "").strip())
+    if kind == "year":
+        return _extract_year_int(item.date) is not None
+    if kind in ("author", "creator"):
+        return bool(item.creators)
+    return False
+
+
+def _parse_search_query(query: str) -> tuple[list[tuple[bool, str, str]], str]:
+    """Split smart operators (author:, year:, tag:, has:, etc.) from plain text."""
+    operators: list[tuple[bool, str, str]] = []
+
+    def _collect(match: re.Match[str]) -> str:
+        negated = bool(match.group(1))
+        op_name = match.group(2).lower()
+        value = match.group(3) if match.group(3) is not None else match.group(4)
+        operators.append((negated, op_name, value))
+        return " "
+
+    remainder = _OP_PATTERN.sub(_collect, query)
+    free_text = " ".join(remainder.split())
+    return operators, free_text
+
+
+def _matches_operator(repo: Any, item: Item, op_name: str, value: str) -> bool:
+    needle = fold_for_search(value.strip())
+    if not needle:
+        return True
+
+    if op_name in ("author", "creator"):
+        names = (
+            [f"{c.first_name} {c.last_name}".strip() for c in item.creators]
+            + [c.last_name for c in item.creators]
+            + [c.first_name for c in item.creators]
+        )
+        return any(needle in fold_for_search(n) for n in names if n)
+
+    if op_name == "title":
+        return needle in fold_for_search(item.title or "")
+
+    if op_name == "tag":
+        return any(needle in fold_for_search(t) for t in item.tags if t)
+
+    if op_name == "type":
+        return needle in fold_for_search(item.item_type or "")
+
+    if op_name == "year":
+        return _matches_year_spec(item, value)
+
+    if op_name == "has":
+        return _matches_has_spec(repo, item, value)
+
+    return True
+
+
 def _matches_query(
     repo: Any, item: Item, query: str, include_notes: bool = True
 ) -> bool:
     """Check whether item fields (and optionally its notes) match query."""
-    needle = fold_for_search(query.strip())
+    stripped = query.strip()
+    if not stripped:
+        return True
+
+    operators, free_text = _parse_search_query(stripped)
+    for negated, op_name, value in operators:
+        matched = _matches_operator(repo, item, op_name, value)
+        if negated:
+            matched = not matched
+        if not matched:
+            return False
+
+    needle = fold_for_search(free_text)
     if not needle:
         return True
 

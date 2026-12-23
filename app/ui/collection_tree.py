@@ -1,4 +1,4 @@
-"""Left sidebar UI widget for Task 3: search, nested collections, and tags.
+"""Left sidebar UI widget for Task 3: search, nested collections, and pill tags.
 
 Contains no business logic or SQL; delegates tree building, counts, and
 filtering to app.services.search and repository calls.
@@ -11,8 +11,8 @@ from typing import Any
 
 import wx
 
-from app.models import Collection, Item
 from app.db.text_search import fold_for_search
+from app.models import Collection, Item
 from app.services.search import (
     build_collection_tree,
     filter_items,
@@ -29,8 +29,55 @@ TYPE_CHOICES: list[tuple[str, str | None]] = [
     ("Thesis", "thesis"),
 ]
 
-def _make_tree_icon(kind: str, size: int = 16) -> wx.Bitmap:
-    """Draw a 16x16 high-contrast icon visible in both Light and Dark mode."""
+
+def _default_theme_mode() -> str:
+    try:
+        return "dark" if wx.SystemSettings.GetAppearance().IsDark() else "light"
+    except Exception:
+        return "light"
+
+
+def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
+    resolved = mode or _default_theme_mode()
+    if resolved == "dark":
+        return {
+            "bg": wx.Colour(24, 27, 29),
+            "surface": wx.Colour(33, 37, 40),
+            "surface_alt": wx.Colour(43, 48, 52),
+            "border": wx.Colour(58, 64, 69),
+            "divider": wx.Colour(52, 57, 62),
+            "text": wx.Colour(238, 240, 239),
+            "muted": wx.Colour(156, 163, 160),
+            "primary": wx.Colour(45, 164, 126),
+            "primary_soft": wx.Colour(26, 62, 51),
+            "pill_bg": wx.Colour(42, 47, 51),
+            "pill_hover": wx.Colour(53, 59, 64),
+            "pill_border": wx.Colour(72, 79, 85),
+            "icon_stroke": wx.Colour(176, 184, 180),
+            "icon_trash": wx.Colour(239, 108, 101),
+        }
+    return {
+        "bg": wx.Colour(246, 245, 240),
+        "surface": wx.Colour(255, 255, 255),
+        "surface_alt": wx.Colour(243, 242, 237),
+        "border": wx.Colour(226, 224, 216),
+        "divider": wx.Colour(236, 234, 228),
+        "text": wx.Colour(31, 36, 33),
+        "muted": wx.Colour(104, 111, 107),
+        "primary": wx.Colour(23, 97, 74),
+        "primary_soft": wx.Colour(226, 240, 234),
+        "pill_bg": wx.Colour(247, 246, 242),
+        "pill_hover": wx.Colour(236, 234, 226),
+        "pill_border": wx.Colour(218, 215, 206),
+        "icon_stroke": wx.Colour(92, 100, 96),
+        "icon_trash": wx.Colour(168, 66, 62),
+    }
+
+
+def _make_tree_icon(
+    kind: str, palette: dict[str, wx.Colour], size: int = 16
+) -> wx.Bitmap:
+    """Draw crisp 16x16 academic line-art icons matching the active palette."""
     bmp = wx.Bitmap.FromRGBA(size, size, 0, 0, 0, 0)
     dc = wx.MemoryDC(bmp)
     try:
@@ -38,82 +85,414 @@ def _make_tree_icon(kind: str, size: int = 16) -> wx.Bitmap:
         if gc is None:
             return bmp
 
+        stroke = palette["icon_stroke"]
+        primary = palette["primary"]
+        soft = palette["primary_soft"]
+
         if kind == "library":
-            roof = gc.CreatePath()
-            roof.MoveToPoint(8, 2)
-            roof.AddLineToPoint(14, 7.5)
-            roof.AddLineToPoint(2, 7.5)
-            roof.CloseSubpath()
-            gc.SetPen(wx.Pen(wx.Colour(37, 99, 235), 1))
-            gc.SetBrush(wx.Brush(wx.Colour(59, 130, 246)))
-            gc.DrawPath(roof)
-
-            gc.SetBrush(wx.Brush(wx.Colour(96, 165, 250)))
-            gc.DrawRectangle(3.5, 7.5, 9, 6.5)
-
-            gc.SetPen(wx.TRANSPARENT_PEN)
-            gc.SetBrush(wx.Brush(wx.Colour(239, 246, 255)))
-            gc.DrawRectangle(6.8, 10, 2.4, 4)
+            gc.SetPen(wx.Pen(primary, 1))
+            gc.SetBrush(wx.Brush(soft))
+            gc.DrawRoundedRectangle(2.0, 2.5, 12.0, 11.0, 2.0)
+            gc.StrokeLine(2.5, 6.0, 13.5, 6.0)
+            gc.StrokeLine(6.2, 6.0, 6.2, 13.0)
+            gc.StrokeLine(9.8, 6.0, 9.8, 13.0)
 
         elif kind == "folder":
-            gc.SetPen(wx.Pen(wx.Colour(180, 83, 9), 1))
-            gc.SetBrush(wx.Brush(wx.Colour(217, 119, 6)))
-            gc.DrawRoundedRectangle(1.5, 3, 6, 3, 1)
-
-            gc.SetBrush(wx.Brush(wx.Colour(245, 158, 11)))
-            gc.DrawRoundedRectangle(1.5, 4.8, 13, 8.7, 1.5)
+            gc.SetPen(wx.Pen(stroke, 1))
+            gc.SetBrush(wx.Brush(palette["surface_alt"]))
+            path = gc.CreatePath()
+            path.MoveToPoint(2.0, 4.0)
+            path.AddLineToPoint(6.4, 4.0)
+            path.AddLineToPoint(7.8, 5.6)
+            path.AddLineToPoint(14.0, 5.6)
+            path.AddLineToPoint(14.0, 12.8)
+            path.AddLineToPoint(2.0, 12.8)
+            path.CloseSubpath()
+            gc.DrawPath(path)
 
         elif kind == "folder_open":
-            gc.SetPen(wx.Pen(wx.Colour(180, 83, 9), 1))
-            gc.SetBrush(wx.Brush(wx.Colour(217, 119, 6)))
-            gc.DrawRoundedRectangle(1.5, 3, 5.5, 3, 1)
-            gc.DrawRoundedRectangle(1.5, 4.5, 12, 8.5, 1.2)
-
-            flap = gc.CreatePath()
-            flap.MoveToPoint(1.5, 13.2)
-            flap.AddLineToPoint(3.2, 7.2)
-            flap.AddLineToPoint(14.5, 7.2)
-            flap.AddLineToPoint(12.8, 13.2)
-            flap.CloseSubpath()
-            gc.SetBrush(wx.Brush(wx.Colour(251, 191, 36)))
-            gc.DrawPath(flap)
+            gc.SetPen(wx.Pen(primary, 1))
+            gc.SetBrush(wx.Brush(soft))
+            path = gc.CreatePath()
+            path.MoveToPoint(2.0, 3.8)
+            path.AddLineToPoint(6.3, 3.8)
+            path.AddLineToPoint(7.6, 5.3)
+            path.AddLineToPoint(13.8, 5.3)
+            path.AddLineToPoint(13.8, 12.8)
+            path.AddLineToPoint(2.0, 12.8)
+            path.CloseSubpath()
+            gc.DrawPath(path)
+            gc.StrokeLine(2.2, 7.6, 13.6, 7.6)
 
         elif kind == "unfiled":
-            gc.SetPen(wx.Pen(wx.Colour(100, 116, 139), 1))
-            gc.SetBrush(wx.Brush(wx.Colour(226, 232, 240)))
-            gc.DrawRoundedRectangle(3, 1.5, 10, 13, 1.2)
-
-            gc.SetPen(wx.Pen(wx.Colour(71, 85, 105), 1))
-            gc.StrokeLine(5.2, 5.5, 10.8, 5.5)
-            gc.StrokeLine(5.2, 8.2, 10.8, 8.2)
-            gc.StrokeLine(5.2, 10.9, 8.8, 10.9)
+            gc.SetPen(wx.Pen(stroke, 1))
+            gc.SetBrush(wx.Brush(palette["surface"]))
+            gc.DrawRoundedRectangle(3.2, 2.0, 9.6, 12.0, 1.5)
+            gc.StrokeLine(5.4, 5.6, 10.6, 5.6)
+            gc.StrokeLine(5.4, 8.2, 10.6, 8.2)
+            gc.StrokeLine(5.4, 10.8, 8.8, 10.8)
 
         elif kind == "trash":
-            gc.SetPen(wx.Pen(wx.Colour(220, 38, 38), 1))
-            gc.StrokeLine(6, 2.5, 10, 2.5)
-            gc.SetPen(wx.Pen(wx.Colour(220, 38, 38), 2))
-            gc.StrokeLine(3, 4.2, 13, 4.2)
-
-            bin_path = gc.CreatePath()
-            bin_path.MoveToPoint(4, 4.8)
-            bin_path.AddLineToPoint(12, 4.8)
-            bin_path.AddLineToPoint(11, 13.8)
-            bin_path.AddLineToPoint(5, 13.8)
-            bin_path.CloseSubpath()
-            gc.SetPen(wx.Pen(wx.Colour(220, 38, 38), 1))
-            gc.SetBrush(wx.Brush(wx.Colour(252, 165, 165)))
-            gc.DrawPath(bin_path)
-
-            gc.StrokeLine(6.8, 6.8, 7.1, 12)
-            gc.StrokeLine(9.2, 6.8, 8.9, 12)
+            gc.SetPen(wx.Pen(palette["icon_trash"], 1))
+            gc.StrokeLine(6.0, 2.6, 10.0, 2.6)
+            gc.StrokeLine(3.2, 4.4, 12.8, 4.4)
+            gc.SetBrush(wx.TRANSPARENT_BRUSH)
+            gc.DrawRoundedRectangle(4.4, 4.4, 7.2, 9.2, 1.4)
+            gc.StrokeLine(6.8, 6.8, 6.8, 11.4)
+            gc.StrokeLine(9.2, 6.8, 9.2, 11.4)
 
         del gc
     finally:
         dc.SelectObject(wx.NullBitmap)
     return bmp
 
+
+class _CardPanel(wx.Panel):
+    """White rounded surface card painted over the warm-ivory sidebar canvas."""
+
+    def __init__(self, parent: wx.Window, palette: dict[str, wx.Colour]) -> None:
+        super().__init__(parent)
+        self._palette = palette
+        self.SetBackgroundColour(palette["surface"])
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.SetBackgroundColour(palette["surface"])
+        self.Refresh()
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        w, h = self.GetClientSize()
+        dc.SetBackground(wx.Brush(self._palette["bg"]))
+        dc.Clear()
+
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is not None:
+            gc.SetPen(wx.Pen(self._palette["border"], 1))
+            gc.SetBrush(wx.Brush(self._palette["surface"]))
+            gc.DrawRoundedRectangle(0.5, 0.5, max(1, w - 1), max(1, h - 1), 10)
+            del gc
+        else:
+            dc.SetPen(wx.Pen(self._palette["border"], 1))
+            dc.SetBrush(wx.Brush(self._palette["surface"]))
+            dc.DrawRoundedRectangle(0, 0, w, h, 10)
+
+
+class _FlatButton(wx.Panel):
+    """Compact rounded flat button emitting standard wx.EVT_BUTTON events."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        label: str,
+        palette: dict[str, wx.Colour],
+        *,
+        pad_x: int = 9,
+        pad_y: int = 4,
+        radius: int = 6,
+        font_size_delta: int = -1,
+    ) -> None:
+        super().__init__(parent)
+        self._label = label
+        self._palette = palette
+        self._pad_x = pad_x
+        self._pad_y = pad_y
+        self._radius = radius
+        self._hovered = False
+        self._pressed = False
+        self._enabled = True
+
+        font = self.GetFont()
+        if font_size_delta != 0:
+            font.SetPointSize(max(8, font.GetPointSize() + font_size_delta))
+        self.SetFont(font)
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
+
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
+        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
+        self.Bind(wx.EVT_LEFT_DOWN, self._on_left_down)
+        self.Bind(wx.EVT_LEFT_UP, self._on_left_up)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.Refresh()
+
+    def SetLabel(self, label: str) -> None:  # noqa: N802
+        self._label = label
+        self.InvalidateBestSize()
+        if self.GetParent():
+            self.GetParent().Layout()
+        self.Refresh()
+
+    def Enable(self, enable: bool = True) -> bool:  # noqa: N802
+        self._enabled = enable
+        self.SetCursor(
+            wx.Cursor(wx.CURSOR_HAND if enable else wx.CURSOR_ARROW)
+        )
+        if not enable:
+            self._hovered = False
+            self._pressed = False
+        self.Refresh()
+        return super().Enable(enable)
+
+    def DoGetBestSize(self) -> wx.Size:  # noqa: N802
+        tw, th = self.GetTextExtent(self._label)
+        return wx.Size(
+            tw + self.FromDIP(self._pad_x * 2),
+            th + self.FromDIP(self._pad_y * 2),
+        )
+
+    def _on_enter(self, _event: wx.MouseEvent) -> None:
+        if self._enabled:
+            self._hovered = True
+            self.Refresh()
+
+    def _on_leave(self, _event: wx.MouseEvent) -> None:
+        self._hovered = False
+        self._pressed = False
+        self.Refresh()
+
+    def _on_left_down(self, _event: wx.MouseEvent) -> None:
+        if self._enabled:
+            self._pressed = True
+            self.Refresh()
+
+    def _on_left_up(self, event: wx.MouseEvent) -> None:
+        if not self._enabled or not self._pressed:
+            return
+        self._pressed = False
+        self.Refresh()
+        if self.GetClientRect().Contains(event.GetPosition()):
+            evt = wx.CommandEvent(wx.wxEVT_BUTTON, self.GetId())
+            evt.SetEventObject(self)
+            self.ProcessEvent(evt)
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        p = self._palette
+        w, h = self.GetClientSize()
+
+        parent_bg = (
+            self.GetParent().GetBackgroundColour()
+            if self.GetParent()
+            else p["surface"]
+        )
+        dc.SetBackground(wx.Brush(parent_bg))
+        dc.Clear()
+
+        if not self._enabled:
+            bg = p["surface_alt"]
+            fg = p["muted"]
+            border = p["divider"]
+        elif self._pressed:
+            bg = p["primary_soft"]
+            fg = p["primary"]
+            border = p["primary"]
+        elif self._hovered:
+            bg = p["pill_hover"]
+            fg = p["text"]
+            border = p["pill_border"]
+        else:
+            bg = p["pill_bg"]
+            fg = p["text"]
+            border = p["pill_border"]
+
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is not None:
+            gc.SetPen(wx.Pen(border, 1))
+            gc.SetBrush(wx.Brush(bg))
+            gc.DrawRoundedRectangle(
+                0.5, 0.5, max(1, w - 1), max(1, h - 1), self._radius
+            )
+            gc.SetFont(self.GetFont(), fg)
+            tw, th = gc.GetTextExtent(self._label)
+            gc.DrawText(self._label, (w - tw) / 2.0, (h - th) / 2.0)
+            del gc
+        else:
+            dc.SetPen(wx.Pen(border, 1))
+            dc.SetBrush(wx.Brush(bg))
+            dc.DrawRoundedRectangle(0, 0, w, h, self._radius)
+            dc.SetFont(self.GetFont())
+            dc.SetTextForeground(fg)
+            tw, th = dc.GetTextExtent(self._label)
+            dc.DrawText(self._label, int((w - tw) / 2), int((h - th) / 2))
+
+
+class _TagPill(wx.Panel):
+    """Clickable tag chip showing 'tag (count)' with emerald active state."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        tag: str,
+        count: int,
+        selected: bool,
+        palette: dict[str, wx.Colour],
+        on_toggle: Callable[[str], None],
+    ) -> None:
+        super().__init__(parent)
+        self.tag = tag
+        self._label = f"{tag} ({count})"
+        self._selected = selected
+        self._palette = palette
+        self._on_toggle = on_toggle
+        self._hovered = False
+
+        font = self.GetFont()
+        font.SetPointSize(max(8, font.GetPointSize() - 1))
+        if selected:
+            font = font.Bold()
+        self.SetFont(font)
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
+
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
+        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
+        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+
+    def DoGetBestSize(self) -> wx.Size:  # noqa: N802
+        tw, th = self.GetTextExtent(self._label)
+        return wx.Size(tw + self.FromDIP(16), th + self.FromDIP(8))
+
+    def _on_enter(self, _event: wx.MouseEvent) -> None:
+        self._hovered = True
+        self.Refresh()
+
+    def _on_leave(self, _event: wx.MouseEvent) -> None:
+        self._hovered = False
+        self.Refresh()
+
+    def _on_click(self, event: wx.MouseEvent) -> None:
+        if self.GetClientRect().Contains(event.GetPosition()):
+            self._on_toggle(self.tag)
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        p = self._palette
+        w, h = self.GetClientSize()
+
+        dc.SetBackground(wx.Brush(p["surface"]))
+        dc.Clear()
+
+        if self._selected:
+            bg = p["primary_soft"]
+            border = p["primary"]
+            fg = p["primary"]
+        elif self._hovered:
+            bg = p["pill_hover"]
+            border = p["pill_border"]
+            fg = p["text"]
+        else:
+            bg = p["pill_bg"]
+            border = p["pill_border"]
+            fg = p["text"]
+
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is not None:
+            gc.SetPen(wx.Pen(border, 1))
+            gc.SetBrush(wx.Brush(bg))
+            gc.DrawRoundedRectangle(0.5, 0.5, max(1, w - 1), max(1, h - 1), 6)
+            gc.SetFont(self.GetFont(), fg)
+            tw, th = gc.GetTextExtent(self._label)
+            gc.DrawText(self._label, (w - tw) / 2.0, (h - th) / 2.0)
+            del gc
+        else:
+            dc.SetPen(wx.Pen(border, 1))
+            dc.SetBrush(wx.Brush(bg))
+            dc.DrawRoundedRectangle(0, 0, w, h, 6)
+            dc.SetFont(self.GetFont())
+            dc.SetTextForeground(fg)
+            tw, th = dc.GetTextExtent(self._label)
+            dc.DrawText(self._label, int((w - tw) / 2), int((h - th) / 2))
+
+
+class _TagCloud(wx.ScrolledWindow):
+    """Scrollable wrapping container for clickable tag pills."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        palette: dict[str, wx.Colour],
+        on_toggle: Callable[[str], None],
+    ) -> None:
+        super().__init__(parent, style=wx.VSCROLL | wx.BORDER_NONE)
+        self._palette = palette
+        self._on_toggle = on_toggle
+        self._last_width = -1
+
+        self.SetBackgroundColour(palette["surface"])
+        self.SetScrollRate(0, 12)
+
+        self._outer = wx.BoxSizer(wx.VERTICAL)
+        self._wrap = wx.WrapSizer(wx.HORIZONTAL, flags=wx.REMOVE_LEADING_SPACES)
+        self._outer.Add(self._wrap, 0, wx.EXPAND | wx.ALL, 2)
+        self.SetSizer(self._outer)
+
+        self.Bind(wx.EVT_SIZE, self._on_size)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.SetBackgroundColour(palette["surface"])
+        self.Refresh()
+
+    def set_tags(
+        self,
+        tag_counts: dict[str, int],
+        selected_folded: set[str],
+        empty_message: str = "No tags in this view.",
+    ) -> None:
+        self.Freeze()
+        try:
+            self._wrap.Clear(delete_windows=True)
+            if not tag_counts:
+                lbl = wx.StaticText(self, label=empty_message)
+                lbl.SetForegroundColour(self._palette["muted"])
+                font = lbl.GetFont()
+                font.SetPointSize(max(8, font.GetPointSize() - 1))
+                lbl.SetFont(font)
+                self._wrap.Add(lbl, 0, wx.ALL, 4)
+            else:
+                for tag, count in tag_counts.items():
+                    is_sel = fold_for_search(tag) in selected_folded
+                    pill = _TagPill(
+                        self,
+                        tag=tag,
+                        count=count,
+                        selected=is_sel,
+                        palette=self._palette,
+                        on_toggle=self._on_toggle,
+                    )
+                    self._wrap.Add(pill, 0, wx.RIGHT | wx.BOTTOM, 6)
+        finally:
+            self.Thaw()
+        self._last_width = -1
+        self._reflow()
+
+    def _on_size(self, event: wx.SizeEvent) -> None:
+        event.Skip()
+        w = self.GetClientSize().width
+        if w > 20 and w != self._last_width:
+            self._last_width = w
+            wx.CallAfter(self._reflow)
+
+    def _reflow(self) -> None:
+        if not self:
+            return
+        w = self.GetClientSize().width
+        if w <= 20:
+            return
+        self._wrap.InformFirstDirection(wx.HORIZONTAL, max(40, w - 22), -1)
+        self.FitInside()
+        self.Layout()
+
+
 class CollectionSidebarPanel(wx.Panel):
-    """Left pane with search/type filters, nested collection tree, and tag selector."""
+    """Left pane with search/type filters, nested collection tree, and pill tags."""
 
     def __init__(
         self,
@@ -121,74 +500,138 @@ class CollectionSidebarPanel(wx.Panel):
         repo: Any,
         on_items_changed: Callable[[list[Item], bool], None] | None = None,
         on_collections_changed: Callable[[], None] | None = None,
+        show_search_controls: bool = True,
     ) -> None:
         super().__init__(parent)
         self.repo = repo
         self.on_items_changed = on_items_changed
         self.on_collections_changed = on_collections_changed
+        self._show_search_controls = show_search_controls
+        self._theme_mode: str = _default_theme_mode()
+        self._palette = _get_palette(self._theme_mode)
 
         self._selected_kind: str = "library"  # "library" | "collection" | "unfiled" | "trash"
         self._selected_collection_id: int | None = None
-        self._displayed_tags: list[str] = []
+        self._selected_tags: dict[str, str] = {}  # folded_key -> display_name
+        self._scope_tag_counts: dict[str, int] = {}
         self._rebuilding: bool = False
+        self._external_query: str = ""
+        self._external_type: str | None = None
 
+        self.SetBackgroundColour(self._palette["bg"])
         self._build_ui()
         self._bind_shortcuts()
         self.refresh()
 
     def _build_ui(self) -> None:
-        sizer = wx.BoxSizer(wx.VERTICAL)
+        p = self._palette
+        outer = wx.BoxSizer(wx.VERTICAL)
 
-        # --- Search & Type Filter ---
+        # --- Optional Search & Type Filter (stays here until Task 2 moves to top bar) ---
         self.search_ctrl = wx.SearchCtrl(self, style=wx.TE_PROCESS_ENTER)
-        self.search_ctrl.SetDescriptiveText("Search title, author, tag, note...")
+        self.search_ctrl.SetDescriptiveText("Search title, author, year, tag...")
+        self.search_ctrl.SetToolTip(
+            "Smart filters: author:shannon  year:>2010  year:1990-2020  "
+            "tag:python  has:note  has:pdf  has:doi"
+        )
         self.search_ctrl.ShowCancelButton(True)
-        sizer.Add(self.search_ctrl, 0, wx.EXPAND | wx.ALL, 6)
 
         self.type_choice = wx.Choice(
             self, choices=[label for label, _ in TYPE_CHOICES]
         )
         self.type_choice.SetSelection(0)
-        sizer.Add(self.type_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
 
-        # --- Collections Header & Action Buttons ---
+        if self._show_search_controls:
+            outer.Add(self.search_ctrl, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
+            outer.Add(
+                self.type_choice,
+                0,
+                wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP,
+                6,
+            )
+        else:
+            self.search_ctrl.Hide()
+            self.type_choice.Hide()
+
+        # --- Unified Academic Sidebar Card (Collections + Tags) ---
+        self._card = _CardPanel(self, p)
+        card_sizer = wx.BoxSizer(wx.VERTICAL)
+
+        # Collections Header
         col_header = wx.BoxSizer(wx.HORIZONTAL)
-        col_label = wx.StaticText(self, label="Collections")
-        col_label.SetFont(col_label.GetFont().Bold())
-        col_header.Add(col_label, 1, wx.ALIGN_CENTER_VERTICAL)
+        self._col_label = wx.StaticText(self._card, label="Collections")
+        col_font = self._col_label.GetFont().Bold()
+        col_font.SetPointSize(col_font.GetPointSize() + 1)
+        self._col_label.SetFont(col_font)
+        self._col_label.SetForegroundColour(p["text"])
+        col_header.Add(self._col_label, 1, wx.ALIGN_CENTER_VERTICAL)
 
-        self.btn_add_col = wx.Button(self, label="+", style=wx.BU_EXACTFIT)
+        self.btn_add_col = _FlatButton(self._card, "+", p, pad_x=8, pad_y=2)
         self.btn_add_col.SetToolTip(
-            "New collection (or subcollection if a collection is selected)"
+            "New collection (or subcollection when a collection is selected)"
         )
-        self.btn_rename_col = wx.Button(self, label="Rename", style=wx.BU_EXACTFIT)
-        self.btn_del_col = wx.Button(self, label="Del", style=wx.BU_EXACTFIT)
+        self.btn_manage_col = _FlatButton(self._card, "Edit ▾", p, pad_x=8, pad_y=2)
+        self.btn_manage_col.SetToolTip("Rename, delete, or add subcollection")
 
-        col_header.Add(self.btn_add_col, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 2)
-        col_header.Add(self.btn_rename_col, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 2)
-        col_header.Add(self.btn_del_col, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 2)
-        sizer.Add(col_header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 6)
+        col_header.Add(self.btn_add_col, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 4)
+        col_header.Add(self.btn_manage_col, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 4)
+        card_sizer.Add(col_header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
-        # --- Nested Collection Tree with Icons ---
+        # Nested Collection Tree
         self.tree = wx.TreeCtrl(
-            self, style=wx.TR_DEFAULT_STYLE | wx.TR_HIDE_ROOT
+            self._card,
+            style=(
+                wx.TR_HAS_BUTTONS
+                | wx.TR_HIDE_ROOT
+                | wx.TR_NO_LINES
+                | wx.TR_FULL_ROW_HIGHLIGHT
+                | wx.BORDER_NONE
+            ),
         )
+        self.tree.SetBackgroundColour(p["surface"])
+        self.tree.SetForegroundColour(p["text"])
         self._setup_tree_icons()
-        sizer.Add(self.tree, 3, wx.EXPAND | wx.ALL, 6)
+        card_sizer.Add(self.tree, 3, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 10)
 
-        # --- Tags Filter ---
+        # Thin Divider
+        self._divider = wx.Panel(self._card, size=(-1, 1))
+        self._divider.SetBackgroundColour(p["divider"])
+        card_sizer.Add(
+            self._divider, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP | wx.BOTTOM, 10
+        )
+
+        # Tags Header
         tag_header = wx.BoxSizer(wx.HORIZONTAL)
-        tag_label = wx.StaticText(self, label="Tags")
-        tag_label.SetFont(tag_label.GetFont().Bold())
-        self.btn_clear_tags = wx.Button(self, label="Clear", style=wx.BU_EXACTFIT)
-        tag_header.Add(tag_label, 1, wx.ALIGN_CENTER_VERTICAL)
+        self._tag_label = wx.StaticText(self._card, label="Tags")
+        tag_font = self._tag_label.GetFont().Bold()
+        tag_font.SetPointSize(tag_font.GetPointSize() + 1)
+        self._tag_label.SetFont(tag_font)
+        self._tag_label.SetForegroundColour(p["text"])
+
+        self.btn_clear_tags = _FlatButton(self._card, "Clear", p, pad_x=9, pad_y=2)
+        self.btn_clear_tags.Enable(False)
+        tag_header.Add(self._tag_label, 1, wx.ALIGN_CENTER_VERTICAL)
         tag_header.Add(self.btn_clear_tags, 0, wx.ALIGN_CENTER_VERTICAL)
-        sizer.Add(tag_header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
+        card_sizer.Add(tag_header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
 
-        self.tag_list = wx.CheckListBox(self, choices=[])
-        sizer.Add(self.tag_list, 2, wx.EXPAND | wx.ALL, 6)
+        # Filter Tags Input
+        self.tag_filter_ctrl = wx.SearchCtrl(self._card, style=wx.TE_PROCESS_ENTER)
+        self.tag_filter_ctrl.SetDescriptiveText("Filter tags...")
+        self.tag_filter_ctrl.ShowCancelButton(True)
+        card_sizer.Add(
+            self.tag_filter_ctrl,
+            0,
+            wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP,
+            10,
+        )
 
-        self.SetSizer(sizer)
+        # Pill Tag Cloud
+        self.tag_cloud = _TagCloud(self._card, p, on_toggle=self._on_tag_toggled)
+        card_sizer.Add(self.tag_cloud, 2, wx.EXPAND | wx.ALL, 10)
+
+        self._card.SetSizer(card_sizer)
+        outer.Add(self._card, 1, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
 
         # --- Event Bindings ---
         self.search_ctrl.Bind(wx.EVT_TEXT, self._on_filter_changed)
@@ -198,31 +641,46 @@ class CollectionSidebarPanel(wx.Panel):
         self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_tree_sel_changed)
         self.tree.Bind(wx.EVT_TREE_ITEM_RIGHT_CLICK, self._on_tree_right_click)
 
-        self.tag_list.Bind(wx.EVT_CHECKLISTBOX, self._on_filter_changed)
+        self.tag_filter_ctrl.Bind(wx.EVT_TEXT, self._on_tag_filter_changed)
+        self.tag_filter_ctrl.Bind(
+            wx.EVT_SEARCHCTRL_CANCEL_BTN, self._on_tag_filter_cancel
+        )
         self.btn_clear_tags.Bind(wx.EVT_BUTTON, self._on_clear_tags)
 
         self.btn_add_col.Bind(wx.EVT_BUTTON, self._on_add_collection)
-        self.btn_rename_col.Bind(wx.EVT_BUTTON, self._on_rename_collection)
-        self.btn_del_col.Bind(wx.EVT_BUTTON, self._on_delete_collection)
+        self.btn_manage_col.Bind(wx.EVT_BUTTON, self._on_manage_collection_menu)
+
+    def apply_theme(self, mode: str = "light") -> None:
+        """Switch between 'light' and 'dark' palettes cleanly."""
+        self._theme_mode = mode
+        p = _get_palette(mode)
+        self._palette = p
+
+        self.SetBackgroundColour(p["bg"])
+        self._card.set_palette(p)
+        self._col_label.SetForegroundColour(p["text"])
+        self._tag_label.SetForegroundColour(p["text"])
+        self._divider.SetBackgroundColour(p["divider"])
+        self.btn_add_col.set_palette(p)
+        self.btn_manage_col.set_palette(p)
+        self.btn_clear_tags.set_palette(p)
+        self.tree.SetBackgroundColour(p["surface"])
+        self.tree.SetForegroundColour(p["text"])
+        self._setup_tree_icons()
+        self._rebuild_tree()
+        self.tag_cloud.set_palette(p)
+        self._render_tag_cloud()
+        self.Refresh()
 
     def _setup_tree_icons(self) -> None:
-        size = (16, 16)
-        img_list = wx.ImageList(size[0], size[1])
-        self._icon_library = img_list.Add(
-            wx.ArtProvider.GetBitmap(wx.ART_GO_HOME, wx.ART_OTHER, size)
-        )
-        self._icon_folder = img_list.Add(
-            wx.ArtProvider.GetBitmap(wx.ART_FOLDER, wx.ART_OTHER, size)
-        )
+        img_list = wx.ImageList(16, 16)
+        self._icon_library = img_list.Add(_make_tree_icon("library", self._palette))
+        self._icon_folder = img_list.Add(_make_tree_icon("folder", self._palette))
         self._icon_folder_open = img_list.Add(
-            wx.ArtProvider.GetBitmap(wx.ART_FOLDER_OPEN, wx.ART_OTHER, size)
+            _make_tree_icon("folder_open", self._palette)
         )
-        self._icon_unfiled = img_list.Add(
-            wx.ArtProvider.GetBitmap(wx.ART_NORMAL_FILE, wx.ART_OTHER, size)
-        )
-        self._icon_trash = img_list.Add(
-            wx.ArtProvider.GetBitmap(wx.ART_DELETE, wx.ART_OTHER, size)
-        )
+        self._icon_unfiled = img_list.Add(_make_tree_icon("unfiled", self._palette))
+        self._icon_trash = img_list.Add(_make_tree_icon("trash", self._palette))
         self.tree.AssignImageList(img_list)
 
     def _bind_shortcuts(self) -> None:
@@ -235,8 +693,26 @@ class CollectionSidebarPanel(wx.Panel):
 
     def focus_search(self) -> None:
         """Focus the search input box (Ctrl+F)."""
-        self.search_ctrl.SetFocus()
-        self.search_ctrl.SelectAll()
+        if self._show_search_controls:
+            self.search_ctrl.SetFocus()
+            self.search_ctrl.SelectAll()
+
+    def set_external_search(self, query: str) -> None:
+        """Allow MainWindow top toolbar to drive search when show_search_controls=False."""
+        self._external_query = query
+        if self._show_search_controls:
+            self.search_ctrl.ChangeValue(query)
+        self.apply_filters()
+
+    def set_external_type(self, item_type: str | None) -> None:
+        """Allow MainWindow top toolbar to drive type filter when show_search_controls=False."""
+        self._external_type = item_type
+        if self._show_search_controls:
+            for idx, (_lbl, val) in enumerate(TYPE_CHOICES):
+                if val == item_type:
+                    self.type_choice.SetSelection(idx)
+                    break
+        self.apply_filters()
 
     def refresh(self) -> None:
         """Reload collection tree, tag counts, and emit filtered items."""
@@ -262,34 +738,37 @@ class CollectionSidebarPanel(wx.Panel):
         )
 
     def refresh_tags(self) -> None:
-        """Reload tag selector with counts while keeping checked tags selected."""
-        previously_checked = set(self._get_checked_tags())
+        """Reload tag pill counts while keeping active tag selections."""
         scope_items = self._get_scope_items()
         tag_counts = get_tag_counts(scope_items)
 
-        # Keep checked tags visible even if count becomes 0 in the current view
-        for checked in sorted(previously_checked):
-            if all(
-                fold_for_search(k) != fold_for_search(checked)
-                for k in tag_counts
-            ):
-                tag_counts[checked] = 0
+        for folded, display in sorted(self._selected_tags.items()):
+            if all(fold_for_search(k) != folded for k in tag_counts):
+                tag_counts[display] = 0
 
-        self._displayed_tags = list(tag_counts.keys())
-        labels = [f"{tag} ({tag_counts[tag]})" for tag in self._displayed_tags]
-        self.tag_list.Set(labels)
+        self._scope_tag_counts = tag_counts
+        self._render_tag_cloud()
 
-        checked_lower = {fold_for_search(t) for t in previously_checked}
-        for idx, tag in enumerate(self._displayed_tags):
-            if fold_for_search(tag) in checked_lower:
-                self.tag_list.Check(idx, True)
+    def _render_tag_cloud(self) -> None:
+        needle = fold_for_search(self.tag_filter_ctrl.GetValue().strip())
+        if needle:
+            visible = {
+                tag: cnt
+                for tag, cnt in self._scope_tag_counts.items()
+                if needle in fold_for_search(tag)
+            }
+            empty_msg = "No matching tags."
+        else:
+            visible = self._scope_tag_counts
+            empty_msg = "No tags in this view."
+
+        sel_count = len(self._selected_tags)
+        self.btn_clear_tags.SetLabel(f"Clear ({sel_count})" if sel_count else "Clear")
+        self.btn_clear_tags.Enable(sel_count > 0)
+        self.tag_cloud.set_tags(visible, set(self._selected_tags.keys()), empty_msg)
 
     def _get_checked_tags(self) -> list[str]:
-        return [
-            self._displayed_tags[idx]
-            for idx in self.tag_list.GetCheckedItems()
-            if 0 <= idx < len(self._displayed_tags)
-        ]
+        return list(self._selected_tags.values())
 
     def apply_filters(self) -> list[Item]:
         """Run filter_items with current UI state and notify on_items_changed."""
@@ -300,12 +779,19 @@ class CollectionSidebarPanel(wx.Panel):
             if self._selected_kind == "collection"
             else None
         )
-        type_idx = self.type_choice.GetSelection()
-        selected_type = (
-            TYPE_CHOICES[type_idx][1] if 0 <= type_idx < len(TYPE_CHOICES) else None
-        )
+        if self._show_search_controls:
+            type_idx = self.type_choice.GetSelection()
+            selected_type = (
+                TYPE_CHOICES[type_idx][1]
+                if 0 <= type_idx < len(TYPE_CHOICES)
+                else None
+            )
+            query = self.search_ctrl.GetValue()
+        else:
+            selected_type = self._external_type
+            query = self._external_query
+
         selected_tags = self._get_checked_tags()
-        query = self.search_ctrl.GetValue()
 
         items = filter_items(
             self.repo,
@@ -337,6 +823,7 @@ class CollectionSidebarPanel(wx.Panel):
                 f"My Library ({total_items})",
                 image=self._icon_library,
             )
+            self.tree.SetItemBold(library_item, True)
             self.tree.SetItemData(library_item, ("library", None))
 
             item_to_select = library_item
@@ -396,8 +883,7 @@ class CollectionSidebarPanel(wx.Panel):
         is_col = self._selected_kind == "collection"
         can_add = self._selected_kind in ("library", "collection")
         self.btn_add_col.Enable(can_add)
-        self.btn_rename_col.Enable(is_col)
-        self.btn_del_col.Enable(is_col)
+        self.btn_manage_col.Enable(is_col)
 
     def _on_tree_sel_changed(self, event: wx.TreeEvent) -> None:
         if self._rebuilding or not self or not self.tree:
@@ -412,6 +898,21 @@ class CollectionSidebarPanel(wx.Panel):
         self._update_collection_buttons()
         self.refresh_tags()
         self.apply_filters()
+
+    def _on_manage_collection_menu(self, _event: wx.Event) -> None:
+        if self._selected_kind != "collection" or self._selected_collection_id is None:
+            return
+        menu = wx.Menu()
+        item_sub = menu.Append(wx.ID_ANY, "New Subcollection...")
+        item_ren = menu.Append(wx.ID_ANY, "Rename Collection...")
+        menu.AppendSeparator()
+        item_del = menu.Append(wx.ID_ANY, "Delete Collection")
+        self.Bind(wx.EVT_MENU, self._on_add_collection, item_sub)
+        self.Bind(wx.EVT_MENU, self._on_rename_collection, item_ren)
+        self.Bind(wx.EVT_MENU, self._on_delete_collection, item_del)
+        pos = wx.Point(0, self.btn_manage_col.GetSize().height)
+        self.btn_manage_col.PopupMenu(menu, pos)
+        menu.Destroy()
 
     def _on_tree_right_click(self, event: wx.TreeEvent) -> None:
         tree_item = event.GetItem()
@@ -447,23 +948,39 @@ class CollectionSidebarPanel(wx.Panel):
         self.PopupMenu(menu)
         menu.Destroy()
 
-    def _on_filter_changed(self, event: wx.Event) -> None:
+    def _on_filter_changed(self, _event: wx.Event) -> None:
         self.apply_filters()
 
-    def _on_search_cancel(self, event: wx.Event) -> None:
+    def _on_search_cancel(self, _event: wx.Event) -> None:
         self.search_ctrl.SetValue("")
         self.apply_filters()
 
-    def _on_clear_tags(self, event: wx.Event) -> None:
-        for idx in range(self.tag_list.GetCount()):
-            self.tag_list.Check(idx, False)
+    def _on_tag_filter_changed(self, _event: wx.Event) -> None:
+        self._render_tag_cloud()
+
+    def _on_tag_filter_cancel(self, _event: wx.Event) -> None:
+        self.tag_filter_ctrl.SetValue("")
+        self._render_tag_cloud()
+
+    def _on_tag_toggled(self, tag: str) -> None:
+        key = fold_for_search(tag)
+        if key in self._selected_tags:
+            del self._selected_tags[key]
+        else:
+            self._selected_tags[key] = tag
+        self._render_tag_cloud()
+        self.apply_filters()
+
+    def _on_clear_tags(self, _event: wx.Event) -> None:
+        self._selected_tags.clear()
+        self._render_tag_cloud()
         self.apply_filters()
 
     def _notify_collections_changed(self) -> None:
         if self.on_collections_changed is not None:
             self.on_collections_changed()
 
-    def _on_add_collection(self, event: wx.Event) -> None:
+    def _on_add_collection(self, _event: wx.Event) -> None:
         parent_id = (
             self._selected_collection_id
             if self._selected_kind == "collection"
@@ -487,7 +1004,7 @@ class CollectionSidebarPanel(wx.Panel):
                 self._notify_collections_changed()
         dlg.Destroy()
 
-    def _on_rename_collection(self, event: wx.Event) -> None:
+    def _on_rename_collection(self, _event: wx.Event) -> None:
         if self._selected_kind != "collection" or self._selected_collection_id is None:
             return
         collections = {c.id: c.name for c in self.repo.list_collections()}
@@ -503,7 +1020,7 @@ class CollectionSidebarPanel(wx.Panel):
                 self._notify_collections_changed()
         dlg.Destroy()
 
-    def _on_delete_collection(self, event: wx.Event) -> None:
+    def _on_delete_collection(self, _event: wx.Event) -> None:
         if self._selected_kind != "collection" or self._selected_collection_id is None:
             return
         confirm = wx.MessageDialog(
@@ -520,7 +1037,7 @@ class CollectionSidebarPanel(wx.Panel):
             self._notify_collections_changed()
         confirm.Destroy()
 
-    def _on_empty_trash(self, event: wx.Event) -> None:
+    def _on_empty_trash(self, _event: wx.Event) -> None:
         confirm = wx.MessageDialog(
             self,
             "Permanently delete all items in Trash? This cannot be undone.",
@@ -538,7 +1055,7 @@ if __name__ == "__main__":
 
     demo_repo.seed_sample_data()
     app = wx.App()
-    frame = wx.Frame(None, title="Task 3 Preview - Collection Sidebar", size=(340, 640))
+    frame = wx.Frame(None, title="Task 3 Preview - Collection Sidebar", size=(340, 680))
     CollectionSidebarPanel(
         frame,
         demo_repo,
