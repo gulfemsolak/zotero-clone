@@ -668,6 +668,7 @@ class ItemFormPanel(wx.ScrolledWindow):
         self._loading: bool = False
         self._dirty: bool = False
         self._last_wrap_width: int = -1
+        self._empty_message: str = "Select an item to view its details."
 
         self._creator_rows: list[
             tuple[wx.BoxSizer, wx.Choice, wx.TextCtrl, wx.TextCtrl, _ActionChip]
@@ -701,7 +702,7 @@ class ItemFormPanel(wx.ScrolledWindow):
             self._empty_card, label="Select an item to view its details."
         )
         self._empty_label.SetForegroundColour(p["muted"])
-        empty_sizer.Add(self._empty_label, 0, wx.ALL, 16)
+        empty_sizer.Add(self._empty_label, 0, wx.EXPAND | wx.ALL, 16)
         self._empty_card.SetSizer(empty_sizer)
         self._root.Add(self._empty_card, 0, wx.EXPAND | wx.ALL, 10)
 
@@ -1122,8 +1123,24 @@ class ItemFormPanel(wx.ScrolledWindow):
         w = self.GetClientSize().width
         if w > 80 and abs(w - self._last_wrap_width) > 4:
             self._last_wrap_width = w
+            wx.CallAfter(self._rewrap_empty_text)
             wx.CallAfter(self._rewrap_view_texts)
 
+    def _rewrap_empty_text(self) -> None:
+        if not self or not self._empty_card.IsShown():
+            return
+        avail = self.GetClientSize().width
+        max_w = (
+            max(self.FromDIP(160), avail - self.FromDIP(56))
+            if avail > 80
+            else self.FromDIP(240)
+        )
+        self._empty_label.SetLabel(self._empty_message)
+        self._empty_label.Wrap(max_w)
+        self._empty_card.Layout()
+        self.Layout()
+        self.FitInside()
+    
     def _rewrap_view_texts(self) -> None:
         if not self or self._current_item is None or not self._view_card.IsShown():
             return
@@ -1161,8 +1178,8 @@ class ItemFormPanel(wx.ScrolledWindow):
 
     def set_empty_message(self, message: str) -> None:
         """Customize placeholder text (e.g., when multiple items are selected)."""
-        self._empty_label.SetLabel(message)
-        self._empty_card.Layout()
+        self._empty_message = message
+        self._rewrap_empty_text()
 
     def set_item(self, item: Item | None, read_only: bool = False) -> None:
         """Load an Item into view mode (or edit mode for unsaved new drafts)."""
@@ -1175,13 +1192,12 @@ class ItemFormPanel(wx.ScrolledWindow):
         try:
             if item is None:
                 self._editing = False
-                self._empty_label.SetLabel("Select an item to view its details.")
+                self._empty_message = "Select an item to view its details."
                 self._empty_card.Show()
                 self._view_card.Hide()
                 self._form_panel.Hide()
                 self._status_label.SetLabel("")
-                self.Layout()
-                self.FitInside()
+                self._rewrap_empty_text()
                 return
 
             self._empty_card.Hide()

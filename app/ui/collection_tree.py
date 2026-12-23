@@ -180,6 +180,190 @@ class _CardPanel(wx.Panel):
             dc.DrawRoundedRectangle(0, 0, w, h, 10)
 
 
+class _RoundedSearchBox(wx.Panel):
+    """Modern rounded search input with magnifier icon, focus accent, and clear button."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        palette: dict[str, wx.Colour],
+        *,
+        placeholder: str = "Search...",
+        on_change: Callable[[str], None] | None = None,
+        min_height: int = 30,
+        radius: int = 8,
+    ) -> None:
+        super().__init__(parent)
+        self._palette = palette
+        self._on_change = on_change
+        self._radius = radius
+        self._focused = False
+        self._clear_hovered = False
+        self._clear_rect = wx.Rect()
+
+        self.SetMinSize((-1, self.FromDIP(min_height)))
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+
+        self.ctrl = wx.TextCtrl(
+            self, style=wx.BORDER_NONE | wx.TE_PROCESS_ENTER
+        )
+        self.ctrl.SetHint(placeholder)
+        self._apply_ctrl_colors()
+
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        row.AddSpacer(self.FromDIP(28))
+        row.Add(self.ctrl, 1, wx.ALIGN_CENTER_VERTICAL)
+        row.AddSpacer(self.FromDIP(24))
+        self.SetSizer(row)
+
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_MOTION, self._on_motion)
+        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
+        self.Bind(wx.EVT_LEFT_UP, self._on_left_up)
+        self.ctrl.Bind(wx.EVT_TEXT, self._on_text)
+        self.ctrl.Bind(wx.EVT_SET_FOCUS, self._on_focus_in)
+        self.ctrl.Bind(wx.EVT_KILL_FOCUS, self._on_focus_out)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self._apply_ctrl_colors()
+        self.Refresh()
+
+    def _apply_ctrl_colors(self) -> None:
+        self.ctrl.SetBackgroundColour(self._palette["surface"])
+        self.ctrl.SetForegroundColour(self._palette["text"])
+        self.ctrl.Refresh()
+
+    def GetValue(self) -> str:  # noqa: N802
+        return self.ctrl.GetValue()
+
+    def SetValue(self, value: str) -> None:  # noqa: N802
+        self.ctrl.SetValue(value)
+        self.Refresh()
+
+    def ChangeValue(self, value: str) -> None:  # noqa: N802
+        self.ctrl.ChangeValue(value)
+        self.Refresh()
+
+    def SetFocus(self) -> None:  # noqa: N802
+        self.ctrl.SetFocus()
+
+    def SelectAll(self) -> None:  # noqa: N802
+        self.ctrl.SelectAll()
+
+    def SetToolTip(self, tip: str) -> None:  # noqa: N802
+        super().SetToolTip(tip)
+        self.ctrl.SetToolTip(tip)
+
+    def _on_text(self, _event: wx.CommandEvent) -> None:
+        self.Refresh()
+        if self._on_change is not None:
+            self._on_change(self.ctrl.GetValue())
+
+    def _on_focus_in(self, event: wx.FocusEvent) -> None:
+        self._focused = True
+        self.Refresh()
+        event.Skip()
+
+    def _on_focus_out(self, event: wx.FocusEvent) -> None:
+        self._focused = False
+        self.Refresh()
+        event.Skip()
+
+    def _on_motion(self, event: wx.MouseEvent) -> None:
+        hovered = (
+            self._clear_rect.Width > 0
+            and self._clear_rect.Contains(event.GetPosition())
+        )
+        if hovered != self._clear_hovered:
+            self._clear_hovered = hovered
+            self.SetCursor(
+                wx.Cursor(wx.CURSOR_HAND if hovered else wx.CURSOR_IBEAM)
+            )
+            self.Refresh()
+
+    def _on_leave(self, _event: wx.MouseEvent) -> None:
+        if self._clear_hovered:
+            self._clear_hovered = False
+            self.SetCursor(wx.Cursor(wx.CURSOR_ARROW))
+            self.Refresh()
+
+    def _on_left_up(self, event: wx.MouseEvent) -> None:
+        pos = event.GetPosition()
+        if self._clear_rect.Width > 0 and self._clear_rect.Contains(pos):
+            self.ctrl.SetValue("")
+            self.ctrl.SetFocus()
+            return
+        self.ctrl.SetFocus()
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        p = self._palette
+        w, h = self.GetClientSize()
+
+        parent_bg = (
+            self.GetParent().GetBackgroundColour()
+            if self.GetParent()
+            else p["surface"]
+        )
+        dc.SetBackground(wx.Brush(parent_bg))
+        dc.Clear()
+
+        border = p["primary"] if self._focused else p["pill_border"]
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is None:
+            dc.SetPen(wx.Pen(border, 1))
+            dc.SetBrush(wx.Brush(p["surface"]))
+            dc.DrawRoundedRectangle(0, 0, w, h, self._radius)
+            return
+
+        gc.SetPen(wx.Pen(border, 1))
+        gc.SetBrush(wx.Brush(p["surface"]))
+        gc.DrawRoundedRectangle(
+            0.5, 0.5, max(1, w - 1), max(1, h - 1), self._radius
+        )
+
+        # Magnifier icon on the left
+        icon_col = p["primary"] if self._focused else p["muted"]
+        cx = float(self.FromDIP(13))
+        cy = h / 2.0 - float(self.FromDIP(1))
+        r = float(self.FromDIP(4))
+        gc.SetPen(wx.Pen(icon_col, 1))
+        gc.SetBrush(wx.TRANSPARENT_BRUSH)
+        gc.DrawEllipse(cx - r, cy - r, r * 2.0, r * 2.0)
+        gc.StrokeLine(
+            cx + r * 0.72,
+            cy + r * 0.72,
+            cx + r * 1.55,
+            cy + r * 1.55,
+        )
+
+        # Clear '×' button on the right when text is non-empty
+        if self.ctrl.GetValue():
+            btn_r = float(self.FromDIP(6))
+            bx = w - float(self.FromDIP(12))
+            by = h / 2.0
+            self._clear_rect = wx.Rect(
+                int(bx - btn_r - 3),
+                int(by - btn_r - 3),
+                int((btn_r + 3) * 2),
+                int((btn_r + 3) * 2),
+            )
+            circle_bg = p["pill_hover"] if self._clear_hovered else p["surface_alt"]
+            x_col = p["text"] if self._clear_hovered else p["muted"]
+            gc.SetPen(wx.Pen(p["border"], 1))
+            gc.SetBrush(wx.Brush(circle_bg))
+            gc.DrawEllipse(bx - btn_r, by - btn_r, btn_r * 2.0, btn_r * 2.0)
+            d = float(self.FromDIP(3))
+            gc.SetPen(wx.Pen(x_col, 1))
+            gc.StrokeLine(bx - d, by - d, bx + d, by + d)
+            gc.StrokeLine(bx + d, by - d, bx - d, by + d)
+        else:
+            self._clear_rect = wx.Rect()
+
+        del gc
+
+
 class _FlatButton(wx.Panel):
     """Compact rounded flat button emitting standard wx.EVT_BUTTON events."""
 
@@ -191,8 +375,9 @@ class _FlatButton(wx.Panel):
         *,
         pad_x: int = 9,
         pad_y: int = 4,
-        radius: int = 6,
+        radius: int = 7,
         font_size_delta: int = -1,
+        min_height: int = 0,
     ) -> None:
         super().__init__(parent)
         self._label = label
@@ -200,6 +385,7 @@ class _FlatButton(wx.Panel):
         self._pad_x = pad_x
         self._pad_y = pad_y
         self._radius = radius
+        self._min_height = min_height
         self._hovered = False
         self._pressed = False
         self._enabled = True
@@ -224,6 +410,7 @@ class _FlatButton(wx.Panel):
     def SetLabel(self, label: str) -> None:  # noqa: N802
         self._label = label
         self.InvalidateBestSize()
+        self.SetMinSize(self.DoGetBestSize())
         if self.GetParent():
             self.GetParent().Layout()
         self.Refresh()
@@ -241,10 +428,10 @@ class _FlatButton(wx.Panel):
 
     def DoGetBestSize(self) -> wx.Size:  # noqa: N802
         tw, th = self.GetTextExtent(self._label)
-        return wx.Size(
-            tw + self.FromDIP(self._pad_x * 2),
-            th + self.FromDIP(self._pad_y * 2),
-        )
+        h = th + self.FromDIP(self._pad_y * 2)
+        if self._min_height > 0:
+            h = max(h, self.FromDIP(self._min_height))
+        return wx.Size(tw + self.FromDIP(self._pad_x * 2), h)
 
     def _on_enter(self, _event: wx.MouseEvent) -> None:
         if self._enabled:
@@ -527,14 +714,19 @@ class CollectionSidebarPanel(wx.Panel):
         p = self._palette
         outer = wx.BoxSizer(wx.VERTICAL)
 
-        # --- Optional Search & Type Filter (stays here until Task 2 moves to top bar) ---
-        self.search_ctrl = wx.SearchCtrl(self, style=wx.TE_PROCESS_ENTER)
-        self.search_ctrl.SetDescriptiveText("Search title, author, year, tag...")
+        # --- Optional Search & Type Filter (hidden when MainWindow hosts them in top bar) ---
+        self.search_ctrl = _RoundedSearchBox(
+            self,
+            p,
+            placeholder="Search title, author, year, tag...",
+            on_change=lambda _val: self.apply_filters(),
+            min_height=30,
+            radius=8,
+        )
         self.search_ctrl.SetToolTip(
             "Smart filters: author:shannon  year:>2010  year:1990-2020  "
             "tag:python  has:note  has:pdf  has:doi"
         )
-        self.search_ctrl.ShowCancelButton(True)
 
         self.type_choice = wx.Choice(
             self, choices=[label for label, _ in TYPE_CHOICES]
@@ -600,29 +792,35 @@ class CollectionSidebarPanel(wx.Panel):
             self._divider, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP | wx.BOTTOM, 10
         )
 
-        # Tags Header
-        tag_header = wx.BoxSizer(wx.HORIZONTAL)
+        # Tags Title
         self._tag_label = wx.StaticText(self._card, label="Tags")
         tag_font = self._tag_label.GetFont().Bold()
         tag_font.SetPointSize(tag_font.GetPointSize() + 1)
         self._tag_label.SetFont(tag_font)
         self._tag_label.SetForegroundColour(p["text"])
+        card_sizer.Add(self._tag_label, 0, wx.LEFT | wx.RIGHT, 12)
 
-        self.btn_clear_tags = _FlatButton(self._card, "Clear", p, pad_x=9, pad_y=2)
+        # Filter Tags Row: [Rounded Search Box] [Clear]
+        tag_controls = wx.BoxSizer(wx.HORIZONTAL)
+        self.tag_filter_ctrl = _RoundedSearchBox(
+            self._card,
+            p,
+            placeholder="Filter tags...",
+            on_change=self._on_tag_filter_changed,
+            min_height=30,
+            radius=7,
+        )
+        self.btn_clear_tags = _FlatButton(
+            self._card, "Clear", p, pad_x=10, pad_y=4, radius=7, min_height=30
+        )
         self.btn_clear_tags.Enable(False)
-        tag_header.Add(self._tag_label, 1, wx.ALIGN_CENTER_VERTICAL)
-        tag_header.Add(self.btn_clear_tags, 0, wx.ALIGN_CENTER_VERTICAL)
-        card_sizer.Add(tag_header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
 
-        # Filter Tags Input
-        self.tag_filter_ctrl = wx.SearchCtrl(self._card, style=wx.TE_PROCESS_ENTER)
-        self.tag_filter_ctrl.SetDescriptiveText("Filter tags...")
-        self.tag_filter_ctrl.ShowCancelButton(True)
+        tag_controls.Add(self.tag_filter_ctrl, 1, wx.ALIGN_CENTER_VERTICAL)
+        tag_controls.Add(
+            self.btn_clear_tags, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 6
+        )
         card_sizer.Add(
-            self.tag_filter_ctrl,
-            0,
-            wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP,
-            10,
+            tag_controls, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 10
         )
 
         # Pill Tag Cloud
@@ -634,17 +832,11 @@ class CollectionSidebarPanel(wx.Panel):
         self.SetSizer(outer)
 
         # --- Event Bindings ---
-        self.search_ctrl.Bind(wx.EVT_TEXT, self._on_filter_changed)
-        self.search_ctrl.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self._on_search_cancel)
         self.type_choice.Bind(wx.EVT_CHOICE, self._on_filter_changed)
 
         self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_tree_sel_changed)
         self.tree.Bind(wx.EVT_TREE_ITEM_RIGHT_CLICK, self._on_tree_right_click)
 
-        self.tag_filter_ctrl.Bind(wx.EVT_TEXT, self._on_tag_filter_changed)
-        self.tag_filter_ctrl.Bind(
-            wx.EVT_SEARCHCTRL_CANCEL_BTN, self._on_tag_filter_cancel
-        )
         self.btn_clear_tags.Bind(wx.EVT_BUTTON, self._on_clear_tags)
 
         self.btn_add_col.Bind(wx.EVT_BUTTON, self._on_add_collection)
@@ -657,12 +849,14 @@ class CollectionSidebarPanel(wx.Panel):
         self._palette = p
 
         self.SetBackgroundColour(p["bg"])
+        self.search_ctrl.set_palette(p)
         self._card.set_palette(p)
         self._col_label.SetForegroundColour(p["text"])
         self._tag_label.SetForegroundColour(p["text"])
         self._divider.SetBackgroundColour(p["divider"])
         self.btn_add_col.set_palette(p)
         self.btn_manage_col.set_palette(p)
+        self.tag_filter_ctrl.set_palette(p)
         self.btn_clear_tags.set_palette(p)
         self.tree.SetBackgroundColour(p["surface"])
         self.tree.SetForegroundColour(p["text"])
@@ -763,8 +957,10 @@ class CollectionSidebarPanel(wx.Panel):
             empty_msg = "No tags in this view."
 
         sel_count = len(self._selected_tags)
-        self.btn_clear_tags.SetLabel(f"Clear ({sel_count})" if sel_count else "Clear")
         self.btn_clear_tags.Enable(sel_count > 0)
+        self.btn_clear_tags.SetToolTip(
+            f"Clear {sel_count} selected tag(s)" if sel_count else "Clear selected tags"
+        )
         self.tag_cloud.set_tags(visible, set(self._selected_tags.keys()), empty_msg)
 
     def _get_checked_tags(self) -> list[str]:
@@ -951,15 +1147,7 @@ class CollectionSidebarPanel(wx.Panel):
     def _on_filter_changed(self, _event: wx.Event) -> None:
         self.apply_filters()
 
-    def _on_search_cancel(self, _event: wx.Event) -> None:
-        self.search_ctrl.SetValue("")
-        self.apply_filters()
-
-    def _on_tag_filter_changed(self, _event: wx.Event) -> None:
-        self._render_tag_cloud()
-
-    def _on_tag_filter_cancel(self, _event: wx.Event) -> None:
-        self.tag_filter_ctrl.SetValue("")
+    def _on_tag_filter_changed(self, _value: str) -> None:
         self._render_tag_cloud()
 
     def _on_tag_toggled(self, tag: str) -> None:

@@ -12,9 +12,14 @@ from app.models import ITEM_TYPES, Item
 from app.services import bibliography, bibtex
 from app.services.bibliography import format_bibliography
 from app.services.duplicates import extract_year
-from app.ui.collection_tree import TYPE_CHOICES, CollectionSidebarPanel
+from app.ui.collection_tree import (
+    TYPE_CHOICES,
+    CollectionSidebarPanel,
+    _RoundedSearchBox,
+)
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
 from app.ui.notes_panel import NotesPanel
+from app.ui.cite_panel import CitePanel
 from app.ui.task5 import (
     PdfDropTarget,
     add_item_by_identifier,
@@ -806,27 +811,38 @@ class MainWindow(wx.Frame):
 
         bar_sizer.AddStretchSpacer(1)
 
-        # Right: Search box & Type filter (moved from left sidebar)
-        self._top_search = wx.SearchCtrl(self._top_bar, style=wx.TE_PROCESS_ENTER)
-        self._top_search.SetMinSize((self.FromDIP(270), -1))
-        self._top_search.SetDescriptiveText("Search title, author, year, tag...")
+        # Right: Rounded search box & themed Type dropdown button
+        self._selected_type: str | None = None
+        self._top_search = _RoundedSearchBox(
+            self._top_bar,
+            p,
+            placeholder="Search title, author, year, tag...",
+            on_change=self._on_top_search_changed,
+            min_height=32,
+            radius=8,
+        )
+        self._top_search.SetMinSize((self.FromDIP(270), self.FromDIP(32)))
         self._top_search.SetToolTip(
             "Smart filters (Ctrl+F): author:shannon  year:>2010  year:1990-2020  "
             "tag:python  has:note  has:pdf  has:doi"
         )
-        self._top_search.ShowCancelButton(True)
 
-        self._top_type_choice = wx.Choice(
-            self._top_bar, choices=[label for label, _ in TYPE_CHOICES]
+        self._top_type_btn = _ActionChip(
+            self._top_bar,
+            "All Types ▾",
+            p,
+            variant="neutral",
+            pad_x=12,
+            pad_y=6,
+            min_height=32,
         )
-        self._top_type_choice.SetMinSize((self.FromDIP(132), -1))
-        self._top_type_choice.SetSelection(0)
-        self._top_type_choice.SetToolTip("Filter library by item type")
+        self._top_type_btn.SetToolTip("Filter library by item type")
+        self._top_bar_buttons.append(self._top_type_btn)
 
         bar_sizer.Add(
             self._top_search, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 8
         )
-        bar_sizer.Add(self._top_type_choice, 0, wx.ALIGN_CENTER_VERTICAL)
+        bar_sizer.Add(self._top_type_btn, 0, wx.ALIGN_CENTER_VERTICAL)
 
         outer = wx.BoxSizer(wx.VERTICAL)
         outer.Add(bar_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP | wx.BOTTOM, 10)
@@ -838,28 +854,34 @@ class MainWindow(wx.Frame):
         self._import_pdf_btn.Bind(wx.EVT_BUTTON, self._on_import_pdfs)
         self._dup_btn.Bind(wx.EVT_BUTTON, self._on_show_duplicates)
         self._bib_btn.Bind(wx.EVT_BUTTON, self._on_bibliography_menu)
-
-        self._top_search.Bind(wx.EVT_TEXT, self._on_top_search_changed)
-        self._top_search.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self._on_top_search_cancel)
-        self._top_type_choice.Bind(wx.EVT_CHOICE, self._on_top_type_changed)
+        self._top_type_btn.Bind(wx.EVT_BUTTON, self._on_top_type_menu)
 
     def _focus_top_search(self) -> None:
-        self._top_search.SetFocus()
-        self._top_search.SelectAll()
+     self._top_search.SetFocus()
+     self._top_search.SelectAll()
 
-    def _on_top_search_changed(self, _event: wx.Event) -> None:
-        self.sidebar.set_external_search(self._top_search.GetValue())
+    def _on_top_search_changed(self, query: str) -> None:
+        self.sidebar.set_external_search(query)
 
-    def _on_top_search_cancel(self, _event: wx.Event) -> None:
-        self._top_search.SetValue("")
-        self.sidebar.set_external_search("")
+    def _on_top_type_menu(self, _event: wx.CommandEvent) -> None:
+        menu = wx.Menu()
+        for label, value in TYPE_CHOICES:
+            mi = menu.AppendCheckItem(wx.ID_ANY, label)
+            mi.Check(self._selected_type == value)
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda _e, lbl=label, val=value: self._set_top_type(lbl, val),
+                id=mi.GetId(),
+            )
+        pos = wx.Point(0, self._top_type_btn.GetSize().height)
+        self._top_type_btn.PopupMenu(menu, pos)
+        menu.Destroy()
 
-    def _on_top_type_changed(self, _event: wx.CommandEvent) -> None:
-        idx = self._top_type_choice.GetSelection()
-        selected_type = (
-            TYPE_CHOICES[idx][1] if 0 <= idx < len(TYPE_CHOICES) else None
-        )
-        self.sidebar.set_external_type(selected_type)
+    def _set_top_type(self, label: str, value: str | None) -> None:
+        self._selected_type = value
+        self._top_type_btn.SetLabel(f"{label} ▾")
+        self._top_bar.Layout()
+        self.sidebar.set_external_type(value)
 
     def _setup_list_icons(self) -> None:
         img_list = wx.ImageList(16, 16)
@@ -976,7 +998,7 @@ class MainWindow(wx.Frame):
 
         self._right_tab_bar = _RightTabBar(
             self._right_panel,
-            ["Info", "Notes", "Tags", "Collections"],
+            ["Info", "Notes", "Tags", "Collections", "Cite"],
             p,
             on_change=self._on_right_tab_changed,
         )
@@ -1010,6 +1032,11 @@ class MainWindow(wx.Frame):
 
         self._right_notebook.AddPage(self.item_form, "Info")
         self._right_notebook.AddPage(self.notes_panel, "Notes")
+        self.cite_panel = CitePanel(
+            self._right_notebook,
+            on_copied=self.SetStatusText,
+        )
+        self._right_notebook.AddPage(self.cite_panel, "Cite")
 
         right_sizer.Add(self._right_notebook, 1, wx.EXPAND)
         self._right_panel.SetSizer(right_sizer)
@@ -1031,10 +1058,7 @@ class MainWindow(wx.Frame):
         self._bar_sep.SetBackgroundColour(p["divider"])
         for btn in self._top_bar_buttons:
             btn.set_palette(p)
-        self._top_search.SetBackgroundColour(p["surface"])
-        self._top_search.SetForegroundColour(p["text"])
-        self._top_type_choice.SetBackgroundColour(p["surface"])
-        self._top_type_choice.SetForegroundColour(p["text"])
+        self._top_search.set_palette(p)
 
         self._outer_splitter.SetBackgroundColour(p["bg"])
         self._inner_splitter.SetBackgroundColour(p["bg"])
@@ -1056,6 +1080,7 @@ class MainWindow(wx.Frame):
         self.sidebar.apply_theme(mode)
         self.item_form.apply_theme(mode)
         self.notes_panel.apply_theme(mode)
+        self.cite_panel.apply_theme(mode)
         self.Refresh()
 
     def _select_right_tab(self, index: int) -> None:
@@ -1066,6 +1091,9 @@ class MainWindow(wx.Frame):
         if index == 0:
             self.notes_panel.save_pending_note()
             self._right_notebook.SetSelection(0)
+        elif index == 4:
+            self.notes_panel.save_pending_note()
+            self._right_notebook.SetSelection(2)
         else:
             self._right_notebook.SetSelection(1)
             self.notes_panel.select_tab(index - 1)
@@ -1167,7 +1195,11 @@ class MainWindow(wx.Frame):
 
     def update_item_list(self, items: list[Item], in_trash: bool = False) -> None:
         """Populate the center list from sidebar filter results."""
-        if not hasattr(self, "item_list") or not hasattr(self, "notes_panel"):
+        if (
+            not hasattr(self, "item_list")
+            or not hasattr(self, "notes_panel")
+            or not hasattr(self, "cite_panel")
+        ):
             return
         self._raw_items = list(items)
         self._items = list(items)
@@ -1232,10 +1264,12 @@ class MainWindow(wx.Frame):
             if reload_selected and not self._keep_form:
                 self.item_form.set_item(selected_item, read_only=self._in_trash)
                 self.notes_panel.set_item(selected_item, read_only=self._in_trash)
+                self.cite_panel.set_items([selected_item], in_trash=self._in_trash)
         elif not self._keep_form:
             self._selected_item_id = None
             self.item_form.set_item(None)
             self.notes_panel.set_item(None)
+            self.cite_panel.set_items([], in_trash=self._in_trash)
 
         self._update_action_states()
 
@@ -1401,6 +1435,15 @@ class MainWindow(wx.Frame):
     def _on_item_deselected(self, _event: wx.ListEvent) -> None:
         self._sync_selection_state()
 
+    def _get_selected_row_items(self) -> list[Item]:
+        items: list[Item] = []
+        idx = self.item_list.GetFirstSelected()
+        while idx != -1:
+            if 0 <= idx < len(self._items):
+                items.append(self._items[idx])
+            idx = self.item_list.GetNextSelected(idx)
+        return items
+
     def _sync_selection_state(self) -> None:
         if self._suppress_selection_events:
             return
@@ -1412,14 +1455,21 @@ class MainWindow(wx.Frame):
             self._selected_item_id = item.id if item else None
             self.item_form.set_item(item, read_only=self._in_trash)
             self.notes_panel.set_item(item, read_only=self._in_trash)
+            self.cite_panel.set_items(
+                [item] if item is not None else [], in_trash=self._in_trash
+            )
         else:
             self._selected_item_id = None
             self.item_form.set_item(None)
             if count > 1:
                 self.item_form.set_empty_message(
-                    f"{count} items selected. Use Bibliography or right-click to act on them."
+                    f"{count} items selected. Use Cite tab, Bibliography, or right-click."
                 )
             self.notes_panel.set_item(None)
+            self.cite_panel.set_items(
+                self._get_selected_row_items() if count > 1 else [],
+                in_trash=self._in_trash,
+            )
 
         status = f"{mode}: {len(self._items)} item(s)"
         if count > 0:
@@ -1473,6 +1523,7 @@ class MainWindow(wx.Frame):
         self._selected_item_id = None
         self.item_form.set_item(draft, read_only=False)
         self.notes_panel.set_item(None)
+        self.cite_panel.set_items([], in_trash=False)
         self._select_right_tab(0)
         self.item_form.focus_title()
 
