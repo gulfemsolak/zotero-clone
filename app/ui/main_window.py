@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import unicodedata
 import wx
 
+from app.models import ITEM_TYPES, Item
 from app.services import bibliography, bibtex
 from app.services.bibliography import format_bibliography
 from app.services.duplicates import extract_year
-from app.models import ITEM_TYPES, Item
-from app.ui.collection_tree import CollectionSidebarPanel
+from app.ui.collection_tree import TYPE_CHOICES, CollectionSidebarPanel
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
 from app.ui.notes_panel import NotesPanel
 from app.ui.task5 import (
@@ -46,6 +47,7 @@ _SORT_SUBMENU_LABELS: tuple[tuple[str, str], ...] = (
     ("ASC (Old–New)", "DESC (New–Old)"),  # Year
     ("ASC (A–Z)", "DESC (Z–A)"),          # Type
     ("ASC (A–Z)", "DESC (Z–A)"),          # Publication
+    ("No PDF First", "PDF First"),        # File
 )
 
 
@@ -75,27 +77,544 @@ def _tr_sort_key(text: str) -> tuple[tuple[int, int], ...]:
     return tuple(result)
 
 
+def _get_ui_palette(mode: str = "light") -> dict[str, wx.Colour]:
+    """Shared warm-academic light and dark palettes matching Task 3 & ItemForm."""
+    if mode == "dark":
+        return {
+            "bg": wx.Colour(24, 27, 29),
+            "surface": wx.Colour(33, 37, 40),
+            "surface_alt": wx.Colour(41, 46, 50),
+            "border": wx.Colour(58, 64, 69),
+            "divider": wx.Colour(52, 57, 62),
+            "text": wx.Colour(238, 240, 239),
+            "muted": wx.Colour(156, 163, 160),
+            "primary": wx.Colour(45, 164, 126),
+            "primary_soft": wx.Colour(26, 62, 51),
+            "primary_text": wx.Colour(255, 255, 255),
+            "danger": wx.Colour(239, 108, 101),
+            "danger_soft": wx.Colour(74, 34, 34),
+            "pill_bg": wx.Colour(42, 47, 51),
+            "pill_hover": wx.Colour(53, 59, 64),
+            "pill_border": wx.Colour(72, 79, 85),
+        }
+    return {
+        "bg": wx.Colour(246, 245, 240),
+        "surface": wx.Colour(255, 255, 255),
+        "surface_alt": wx.Colour(248, 247, 243),
+        "border": wx.Colour(226, 224, 216),
+        "divider": wx.Colour(236, 234, 228),
+        "text": wx.Colour(31, 36, 33),
+        "muted": wx.Colour(104, 111, 107),
+        "primary": wx.Colour(23, 97, 74),
+        "primary_soft": wx.Colour(226, 240, 234),
+        "primary_text": wx.Colour(255, 255, 255),
+        "danger": wx.Colour(188, 52, 48),
+        "danger_soft": wx.Colour(253, 236, 235),
+        "pill_bg": wx.Colour(247, 246, 242),
+        "pill_hover": wx.Colour(236, 234, 226),
+        "pill_border": wx.Colour(218, 215, 206),
+    }
+
+
+def _get_type_colors(item_type: str, mode: str) -> tuple[wx.Colour, wx.Colour]:
+    """Return (fill_soft, stroke_fg) colors for each bibliographic item type."""
+    if mode == "dark":
+        mapping = {
+            "journalArticle": (wx.Colour(26, 62, 51), wx.Colour(92, 212, 172)),
+            "book": (wx.Colour(29, 49, 74), wx.Colour(124, 178, 245)),
+            "webpage": (wx.Colour(70, 52, 23), wx.Colour(240, 185, 91)),
+            "thesis": (wx.Colour(54, 35, 71), wx.Colour(198, 155, 240)),
+        }
+    else:
+        mapping = {
+            "journalArticle": (wx.Colour(226, 240, 234), wx.Colour(23, 97, 74)),
+            "book": (wx.Colour(229, 238, 249), wx.Colour(37, 83, 138)),
+            "webpage": (wx.Colour(250, 240, 218), wx.Colour(150, 90, 16)),
+            "thesis": (wx.Colour(241, 232, 248), wx.Colour(107, 58, 145)),
+        }
+    return mapping.get(item_type, mapping["journalArticle"])
+
+
+def _draw_toolbar_icon(
+    gc: wx.GraphicsContext,
+    kind: str,
+    x: float,
+    y: float,
+    size: float,
+    color: wx.Colour,
+) -> None:
+    """Draw crisp mini vector icons for top-bar and sort buttons."""
+    gc.SetPen(wx.Pen(color, 1))
+    gc.SetBrush(wx.TRANSPARENT_BRUSH)
+    s = size
+
+    if kind == "plus":
+        gc.StrokeLine(x + s * 0.50, y + s * 0.16, x + s * 0.50, y + s * 0.84)
+        gc.StrokeLine(x + s * 0.16, y + s * 0.50, x + s * 0.84, y + s * 0.50)
+
+    elif kind == "identifier":
+        gc.StrokeLine(x + s * 0.18, y + s * 0.82, x + s * 0.62, y + s * 0.38)
+        gc.StrokeLine(x + s * 0.72, y + s * 0.14, x + s * 0.72, y + s * 0.34)
+        gc.StrokeLine(x + s * 0.62, y + s * 0.24, x + s * 0.82, y + s * 0.24)
+        gc.StrokeLine(x + s * 0.36, y + s * 0.18, x + s * 0.36, y + s * 0.30)
+        gc.StrokeLine(x + s * 0.30, y + s * 0.24, x + s * 0.42, y + s * 0.24)
+
+    elif kind == "pdf":
+        gc.DrawRoundedRectangle(x + s * 0.16, y + s * 0.08, s * 0.68, s * 0.84, 1.8)
+        gc.StrokeLine(x + s * 0.30, y + s * 0.36, x + s * 0.70, y + s * 0.36)
+        gc.StrokeLine(x + s * 0.30, y + s * 0.56, x + s * 0.70, y + s * 0.56)
+        gc.StrokeLine(x + s * 0.30, y + s * 0.74, x + s * 0.56, y + s * 0.74)
+
+    elif kind == "duplicates":
+        gc.DrawRoundedRectangle(x + s * 0.12, y + s * 0.26, s * 0.56, s * 0.62, 1.6)
+        gc.DrawRoundedRectangle(x + s * 0.32, y + s * 0.10, s * 0.56, s * 0.62, 1.6)
+
+    elif kind == "cite":
+        gc.DrawRoundedRectangle(x + s * 0.12, y + s * 0.14, s * 0.76, s * 0.72, 1.8)
+        gc.StrokeLine(x + s * 0.26, y + s * 0.38, x + s * 0.74, y + s * 0.38)
+        gc.StrokeLine(x + s * 0.26, y + s * 0.58, x + s * 0.62, y + s * 0.58)
+
+    elif kind == "sort":
+        gc.StrokeLine(x + s * 0.30, y + s * 0.18, x + s * 0.30, y + s * 0.82)
+        gc.StrokeLine(x + s * 0.16, y + s * 0.34, x + s * 0.30, y + s * 0.18)
+        gc.StrokeLine(x + s * 0.44, y + s * 0.34, x + s * 0.30, y + s * 0.18)
+        gc.StrokeLine(x + s * 0.70, y + s * 0.18, x + s * 0.70, y + s * 0.82)
+        gc.StrokeLine(x + s * 0.56, y + s * 0.66, x + s * 0.70, y + s * 0.82)
+        gc.StrokeLine(x + s * 0.84, y + s * 0.66, x + s * 0.70, y + s * 0.82)
+
+
+def _make_list_icon(
+    kind: str, mode: str, palette: dict[str, wx.Colour], size: int = 16
+) -> wx.Bitmap:
+    """Create crisp 16x16 icons for item types, colored type tags, and PDF file column."""
+    bmp = wx.Bitmap.FromRGBA(size, size, 0, 0, 0, 0)
+    dc = wx.MemoryDC(bmp)
+    try:
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is None:
+            return bmp
+
+        if kind == "pdf":
+            bg = palette["danger_soft"]
+            fg = palette["danger"]
+            gc.SetPen(wx.Pen(fg, 1))
+            gc.SetBrush(wx.Brush(bg))
+            gc.DrawRoundedRectangle(1.5, 1.5, size - 3.0, size - 3.0, 3.0)
+            gc.StrokeLine(4.5, 5.5, size - 4.5, 5.5)
+            gc.StrokeLine(4.5, 8.2, size - 4.5, 8.2)
+            gc.StrokeLine(4.5, 10.9, size - 6.5, 10.9)
+
+        elif kind.startswith("tag_"):
+            item_type = kind[4:]
+            fill, fg = _get_type_colors(item_type, mode)
+            gc.SetPen(wx.Pen(fg, 1))
+            gc.SetBrush(wx.Brush(fill))
+            gc.DrawRoundedRectangle(2.0, 3.0, size - 4.0, size - 6.0, 4.0)
+            gc.SetPen(wx.TRANSPARENT_PEN)
+            gc.SetBrush(wx.Brush(fg))
+            gc.DrawEllipse(6.0, 6.0, 4.0, 4.0)
+
+        else:
+            fill, fg = _get_type_colors(kind, mode)
+            gc.SetPen(wx.Pen(fg, 1))
+            gc.SetBrush(wx.Brush(fill))
+
+            if kind == "journalArticle":
+                gc.DrawRoundedRectangle(2.5, 1.5, 11.0, 13.0, 2.0)
+                gc.StrokeLine(4.8, 5.2, 11.2, 5.2)
+                gc.StrokeLine(4.8, 8.0, 11.2, 8.0)
+                gc.StrokeLine(4.8, 10.8, 9.0, 10.8)
+
+            elif kind == "book":
+                gc.DrawRoundedRectangle(2.2, 2.0, 11.6, 12.0, 2.0)
+                gc.StrokeLine(5.2, 2.2, 5.2, 13.8)
+                gc.StrokeLine(7.2, 5.6, 11.6, 5.6)
+
+            elif kind == "webpage":
+                gc.DrawEllipse(2.0, 2.0, 12.0, 12.0)
+                gc.StrokeLine(2.2, 8.0, 13.8, 8.0)
+                gc.SetBrush(wx.TRANSPARENT_BRUSH)
+                gc.DrawEllipse(5.2, 2.2, 5.6, 11.6)
+
+            elif kind == "thesis":
+                path = gc.CreatePath()
+                path.MoveToPoint(8.0, 2.4)
+                path.AddLineToPoint(14.2, 5.8)
+                path.AddLineToPoint(8.0, 9.2)
+                path.AddLineToPoint(1.8, 5.8)
+                path.CloseSubpath()
+                gc.DrawPath(path)
+                gc.StrokeLine(4.4, 7.6, 4.4, 12.2)
+                gc.StrokeLine(4.4, 12.2, 11.6, 12.2)
+                gc.StrokeLine(11.6, 7.6, 11.6, 12.2)
+
+        del gc
+    finally:
+        dc.SelectObject(wx.NullBitmap)
+    return bmp
+
+
+class _SurfaceCard(wx.Panel):
+    """Rounded card container matching sidebar and right-pane cards."""
+
+    def __init__(self, parent: wx.Window, palette: dict[str, wx.Colour]) -> None:
+        super().__init__(parent)
+        self._palette = palette
+        self.SetBackgroundColour(palette["surface"])
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.SetBackgroundColour(palette["surface"])
+        self.Refresh()
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        w, h = self.GetClientSize()
+        dc.SetBackground(wx.Brush(self._palette["bg"]))
+        dc.Clear()
+
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is not None:
+            gc.SetPen(wx.Pen(self._palette["border"], 1))
+            gc.SetBrush(wx.Brush(self._palette["surface"]))
+            gc.DrawRoundedRectangle(0.5, 0.5, max(1, w - 1), max(1, h - 1), 10)
+            del gc
+        else:
+            dc.SetPen(wx.Pen(self._palette["border"], 1))
+            dc.SetBrush(wx.Brush(self._palette["surface"]))
+            dc.DrawRoundedRectangle(0, 0, w, h, 10)
+
+
+class _ActionChip(wx.Panel):
+    """Themed rounded button with optional mini vector icon."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        label: str,
+        palette: dict[str, wx.Colour],
+        *,
+        variant: str = "neutral",
+        icon: str | None = None,
+        pad_x: int = 12,
+        pad_y: int = 6,
+        radius: int = 8,
+        font_delta: int = 0,
+        min_height: int = 0,
+        bold: bool | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._label = label
+        self._palette = palette
+        self._variant = variant
+        self._icon = icon
+        self._pad_x = pad_x
+        self._pad_y = pad_y
+        self._radius = radius
+        self._min_height = min_height
+        self._hovered = False
+        self._pressed = False
+        self._enabled = True
+
+        font = self.GetFont()
+        if font_delta != 0:
+            font.SetPointSize(max(8, font.GetPointSize() + font_delta))
+        if bold is True or (bold is None and variant == "primary"):
+            font = font.Bold()
+        self.SetFont(font)
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
+
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
+        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
+        self.Bind(wx.EVT_LEFT_DOWN, self._on_left_down)
+        self.Bind(wx.EVT_LEFT_UP, self._on_left_up)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.Refresh()
+
+    def SetLabel(self, label: str) -> None:  # noqa: N802
+        self._label = label
+        self.InvalidateBestSize()
+        self.SetMinSize(self.DoGetBestSize())
+        if self.GetParent():
+            self.GetParent().Layout()
+        self.Refresh()
+
+    def Enable(self, enable: bool = True) -> bool:  # noqa: N802
+        self._enabled = enable
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND if enable else wx.CURSOR_ARROW))
+        if not enable:
+            self._hovered = False
+            self._pressed = False
+        self.Refresh()
+        return super().Enable(enable)
+
+    def DoGetBestSize(self) -> wx.Size:  # noqa: N802
+        tw, th = self.GetTextExtent(self._label)
+        icon_extra = self.FromDIP(19) if self._icon else 0
+        h = th + self.FromDIP(self._pad_y * 2)
+        if self._min_height > 0:
+            h = max(h, self.FromDIP(self._min_height))
+        return wx.Size(tw + icon_extra + self.FromDIP(self._pad_x * 2), h)
+
+    def _on_enter(self, _event: wx.MouseEvent) -> None:
+        if self._enabled:
+            self._hovered = True
+            self.Refresh()
+
+    def _on_leave(self, _event: wx.MouseEvent) -> None:
+        self._hovered = False
+        self._pressed = False
+        self.Refresh()
+
+    def _on_left_down(self, _event: wx.MouseEvent) -> None:
+        if self._enabled:
+            self._pressed = True
+            self.Refresh()
+
+    def _on_left_up(self, event: wx.MouseEvent) -> None:
+        if not self._enabled or not self._pressed:
+            return
+        self._pressed = False
+        self.Refresh()
+        if self.GetClientRect().Contains(event.GetPosition()):
+            evt = wx.CommandEvent(wx.wxEVT_BUTTON, self.GetId())
+            evt.SetEventObject(self)
+            self.ProcessEvent(evt)
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        p = self._palette
+        w, h = self.GetClientSize()
+
+        parent_bg = (
+            self.GetParent().GetBackgroundColour()
+            if self.GetParent()
+            else p["surface"]
+        )
+        dc.SetBackground(wx.Brush(parent_bg))
+        dc.Clear()
+
+        if not self._enabled:
+            bg, fg, border = p["surface_alt"], p["muted"], p["divider"]
+        elif self._variant == "primary":
+            bg, fg, border = p["primary"], p["primary_text"], p["primary"]
+        elif self._variant == "soft":
+            bg = p["primary_soft"]
+            fg = p["primary"]
+            border = p["primary"] if self._hovered else p["primary_soft"]
+        else:
+            bg = p["pill_hover"] if self._hovered else p["pill_bg"]
+            fg = p["text"]
+            border = p["pill_border"]
+
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is not None:
+            gc.SetPen(wx.Pen(border, 1))
+            gc.SetBrush(wx.Brush(bg))
+            gc.DrawRoundedRectangle(
+                0.5, 0.5, max(1, w - 1), max(1, h - 1), self._radius
+            )
+            gc.SetFont(self.GetFont(), fg)
+            tw, th = gc.GetTextExtent(self._label)
+            if self._icon:
+                icon_sz = float(self.FromDIP(13))
+                gap = float(self.FromDIP(6))
+                total_w = icon_sz + gap + tw
+                start_x = (w - total_w) / 2.0
+                _draw_toolbar_icon(
+                    gc, self._icon, start_x, (h - icon_sz) / 2.0, icon_sz, fg
+                )
+                gc.DrawText(self._label, start_x + icon_sz + gap, (h - th) / 2.0)
+            else:
+                gc.DrawText(self._label, (w - tw) / 2.0, (h - th) / 2.0)
+            del gc
+        else:
+            dc.SetPen(wx.Pen(border, 1))
+            dc.SetBrush(wx.Brush(bg))
+            dc.DrawRoundedRectangle(0, 0, w, h, self._radius)
+            dc.SetFont(self.GetFont())
+            dc.SetTextForeground(fg)
+            tw, th = dc.GetTextExtent(self._label)
+            dc.DrawText(self._label, int((w - tw) / 2), int((h - th) / 2))
+
+
+class _RightTabBar(wx.Panel):
+    """Single-row 4-tab pill bar (Info | Notes | Tags | Collections)."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        labels: list[str],
+        palette: dict[str, wx.Colour],
+        on_change: Callable[[int], None],
+    ) -> None:
+        super().__init__(parent)
+        self._labels = list(labels)
+        self._palette = palette
+        self._on_change = on_change
+        self._active = 0
+        self._hovered = -1
+        self._rects: list[tuple[float, float]] = []
+
+        font = self.GetFont()
+        font.SetPointSize(max(8, font.GetPointSize() - 1))
+        self.SetFont(font)
+        self.SetMinSize((-1, self.FromDIP(34)))
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
+
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_SIZE, self._on_size)
+        self.Bind(wx.EVT_MOTION, self._on_motion)
+        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
+        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.Refresh()
+
+    def set_active(self, index: int) -> None:
+        if 0 <= index < len(self._labels):
+            self._active = index
+            self.Refresh()
+
+    def _on_size(self, event: wx.SizeEvent) -> None:
+        self._rects = []
+        self.Refresh()
+        event.Skip()
+
+    def _compute_segments(self, width: int) -> list[tuple[float, float]]:
+        pad = 3.0
+        usable = max(1.0, width - pad * 2)
+        bold_font = self.GetFont().Bold()
+        dc = wx.ClientDC(self)
+        dc.SetFont(bold_font)
+        weights = [max(24, dc.GetTextExtent(lbl)[0] + 14) for lbl in self._labels]
+        total = float(sum(weights)) or 1.0
+
+        rects: list[tuple[float, float]] = []
+        cursor = pad
+        for w in weights:
+            seg_w = usable * (w / total)
+            rects.append((cursor, seg_w))
+            cursor += seg_w
+        self._rects = rects
+        return rects
+
+    def _hit_index(self, x: int) -> int:
+        rects = self._rects or self._compute_segments(self.GetClientSize().width)
+        for idx, (sx, seg_w) in enumerate(rects):
+            if sx <= x <= sx + seg_w:
+                return idx
+        return 0 if x < rects[0][0] else len(self._labels) - 1
+
+    def _on_motion(self, event: wx.MouseEvent) -> None:
+        idx = self._hit_index(event.GetX())
+        if idx != self._hovered:
+            self._hovered = idx
+            self.Refresh()
+
+    def _on_leave(self, _event: wx.MouseEvent) -> None:
+        self._hovered = -1
+        self.Refresh()
+
+    def _on_click(self, event: wx.MouseEvent) -> None:
+        if not self.GetClientRect().Contains(event.GetPosition()):
+            return
+        idx = self._hit_index(event.GetX())
+        if idx != self._active:
+            self._active = idx
+            self.Refresh()
+            self._on_change(idx)
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        p = self._palette
+        w, h = self.GetClientSize()
+
+        dc.SetBackground(wx.Brush(p["bg"]))
+        dc.Clear()
+
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is None:
+            return
+
+        gc.SetPen(wx.Pen(p["border"], 1))
+        gc.SetBrush(wx.Brush(p["surface_alt"]))
+        gc.DrawRoundedRectangle(0.5, 0.5, max(1, w - 1), max(1, h - 1), 8)
+
+        pad = 3.0
+        sh = max(1.0, h - pad * 2)
+        base_font = self.GetFont()
+        bold_font = base_font.Bold()
+
+        gc.SetFont(bold_font, p["text"])
+        weights = [max(24.0, gc.GetTextExtent(lbl)[0] + 14.0) for lbl in self._labels]
+        total = sum(weights) or 1.0
+        usable = max(1.0, w - pad * 2)
+
+        rects: list[tuple[float, float]] = []
+        cursor = pad
+        for idx, (label, weight) in enumerate(zip(self._labels, weights)):
+            seg_w = usable * (weight / total)
+            rects.append((cursor, seg_w))
+
+            if idx == self._active:
+                gc.SetPen(wx.Pen(p["border"], 1))
+                gc.SetBrush(wx.Brush(p["surface"]))
+                gc.DrawRoundedRectangle(cursor, pad, seg_w, sh, 6)
+                gc.SetFont(bold_font, p["primary"])
+            elif idx == self._hovered:
+                gc.SetPen(wx.TRANSPARENT_PEN)
+                gc.SetBrush(wx.Brush(p["pill_hover"]))
+                gc.DrawRoundedRectangle(cursor, pad, seg_w, sh, 6)
+                gc.SetFont(base_font, p["text"])
+            else:
+                gc.SetFont(base_font, p["muted"])
+
+            tw, th = gc.GetTextExtent(label)
+            gc.DrawText(label, cursor + (seg_w - tw) / 2.0, pad + (sh - th) / 2.0)
+            cursor += seg_w
+
+        self._rects = rects
+        del gc
+
+
 class MainWindow(wx.Frame):
     """Main 3-pane Zotero clone window."""
 
     def __init__(self, repo: Any) -> None:
         super().__init__(None, title="Zotero Clone", size=(1280, 760))
         self.repo = repo
-        self._items: list[Item] = []
         self._raw_items: list[Item] = []
+        self._items: list[Item] = []
+        self._pdf_item_ids: set[int] = set()
+        self._list_hover_pdf: bool = False
         self._in_trash: bool = False
         self._selected_item_id: int | None = None
         self._sort_col: int | None = None
         self._sort_desc: bool = False
-        self._column_titles = ("Title", "Creator", "Year", "Type", "Publication")
+        self._column_titles = ("Title", "Creator", "Year", "Type", "Publication", "File")
         self._suppress_selection_events: bool = False
+        self._theme_mode: str = "light"
+        self._palette = _get_ui_palette(self._theme_mode)
+        self._type_icons: dict[str, int] = {}
+        self._type_tag_icons: dict[str, int] = {}
+        self._icon_pdf: int = -1
 
+        self.SetBackgroundColour(self._palette["bg"])
         self._build_menu_bar()
-        self._build_toolbar()
-        self._build_panes()
+        self._build_layout()
         self._update_action_states()
         self.CreateStatusBar()
 
+        self.apply_theme(self._theme_mode)
         self.Bind(wx.EVT_CLOSE, self._on_close)
 
         # Initial load
@@ -136,6 +655,10 @@ class MainWindow(wx.Frame):
 
         # Edit menu
         edit_menu = wx.Menu()
+        find_mi = edit_menu.Append(wx.ID_FIND, "&Search Library...\tCtrl+F")
+        self.Bind(wx.EVT_MENU, lambda _e: self._focus_top_search(), find_mi)
+
+        edit_menu.AppendSeparator()
         self._delete_mi = edit_menu.Append(wx.ID_ANY, "Move to &Trash\tDel")
         self.Bind(wx.EVT_MENU, self._on_delete_selected, self._delete_mi)
 
@@ -174,102 +697,298 @@ class MainWindow(wx.Frame):
 
         self.SetMenuBar(menubar)
 
-    def _build_toolbar(self) -> None:
-        tb = self.CreateToolBar(style=wx.TB_HORIZONTAL | wx.TB_TEXT)
-        self._toolbar = tb
-        icon_size = (16, 16)
+    def _build_layout(self) -> None:
+        root_sizer = wx.BoxSizer(wx.VERTICAL)
 
-        def art(art_id: str) -> wx.Bitmap:
-            return wx.ArtProvider.GetBitmap(art_id, wx.ART_TOOLBAR, icon_size)
+        self._build_top_bar()
+        self._top_divider = wx.Panel(self, size=(-1, 1))
+        self._top_divider.SetBackgroundColour(self._palette["border"])
 
-        new_tool = tb.AddTool(wx.ID_ANY, "New Item", art(wx.ART_NEW), "Create a new item")
-        doi_tool = tb.AddTool(wx.ID_ANY, "DOI / ISBN", art(wx.ART_PLUS), "Add by DOI or ISBN")
-        pdf_tool = tb.AddTool(wx.ID_ANY, "Import PDF", art(wx.ART_FILE_OPEN), "Import PDF files")
-        open_tool = tb.AddTool(wx.ID_ANY, "Open PDF", art(wx.ART_NORMAL_FILE), "Open attached PDF")
-        dup_tool = tb.AddTool(wx.ID_ANY, "Duplicates", art(wx.ART_FIND), "Find duplicate items")
-        bib_tool = tb.AddTool(wx.ID_ANY, "Bibliography", art(wx.ART_COPY), "Create bibliography from selection")
-        tb.AddSeparator()
-        del_tool = tb.AddTool(wx.ID_ANY, "Delete", art(wx.ART_DELETE), "Move selected item to Trash")
-        restore_tool = tb.AddTool(wx.ID_ANY, "Restore", art(wx.ART_UNDO), "Restore item from Trash")
+        self._build_panes()
 
-        self._open_tool_id = open_tool.GetId()
-        self._bib_tool_id = bib_tool.GetId()
-        self._del_tool_id = del_tool.GetId()
-        self._restore_tool_id = restore_tool.GetId()
-        tb.Realize()
+        root_sizer.Add(self._top_bar, 0, wx.EXPAND)
+        root_sizer.Add(self._top_divider, 0, wx.EXPAND)
+        root_sizer.Add(self._outer_splitter, 1, wx.EXPAND)
+        self.SetSizer(root_sizer)
 
-        self.Bind(wx.EVT_TOOL, self._on_new_item_menu, new_tool)
-        self.Bind(wx.EVT_TOOL, self._on_add_by_identifier, doi_tool)
-        self.Bind(wx.EVT_TOOL, self._on_import_pdfs, pdf_tool)
-        self.Bind(wx.EVT_TOOL, self._on_open_pdf, open_tool)
-        self.Bind(wx.EVT_TOOL, self._on_show_duplicates, dup_tool)
-        self.Bind(wx.EVT_TOOL, self._on_bibliography_menu, bib_tool)
-        self.Bind(wx.EVT_TOOL, self._on_delete_selected, del_tool)
-        self.Bind(wx.EVT_TOOL, self._on_restore_selected, restore_tool)
+    def _build_top_bar(self) -> None:
+        """Modern themed top bar combining icon action buttons, search, and type filter."""
+        p = self._palette
+        self._top_bar = wx.Panel(self)
+        self._top_bar.SetBackgroundColour(p["surface"])
+
+        bar_sizer = wx.BoxSizer(wx.HORIZONTAL)
+
+        # Left: Primary library actions with mini vector icons
+        self._new_item_btn = _ActionChip(
+            self._top_bar,
+            "New Item ▾",
+            p,
+            variant="primary",
+            icon="plus",
+            pad_x=13,
+            pad_y=6,
+            min_height=32,
+        )
+        self._new_item_btn.SetToolTip("Create a new item")
+
+        self._doi_btn = _ActionChip(
+            self._top_bar,
+            "DOI / ISBN",
+            p,
+            variant="soft",
+            icon="identifier",
+            pad_x=12,
+            pad_y=6,
+            min_height=32,
+            bold=True,
+        )
+        self._doi_btn.SetToolTip("Add item automatically by DOI or ISBN")
+
+        self._import_pdf_btn = _ActionChip(
+            self._top_bar,
+            "Import PDF",
+            p,
+            variant="neutral",
+            icon="pdf",
+            pad_x=12,
+            pad_y=6,
+            min_height=32,
+        )
+        self._import_pdf_btn.SetToolTip("Import one or more PDF files")
+
+        self._bar_sep = wx.Panel(self._top_bar, size=(1, self.FromDIP(22)))
+        self._bar_sep.SetBackgroundColour(p["divider"])
+
+        self._dup_btn = _ActionChip(
+            self._top_bar,
+            "Duplicates",
+            p,
+            variant="neutral",
+            icon="duplicates",
+            pad_x=12,
+            pad_y=6,
+            min_height=32,
+        )
+        self._dup_btn.SetToolTip("Find and merge duplicate items")
+
+        self._bib_btn = _ActionChip(
+            self._top_bar,
+            "Bibliography ▾",
+            p,
+            variant="neutral",
+            icon="cite",
+            pad_x=12,
+            pad_y=6,
+            min_height=32,
+        )
+        self._bib_btn.SetToolTip("Create APA or IEEE bibliography from selection")
+
+        self._top_bar_buttons = [
+            self._new_item_btn,
+            self._doi_btn,
+            self._import_pdf_btn,
+            self._dup_btn,
+            self._bib_btn,
+        ]
+
+        bar_sizer.Add(self._new_item_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
+        bar_sizer.Add(self._doi_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
+        bar_sizer.Add(self._import_pdf_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
+        bar_sizer.Add(self._bar_sep, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
+        bar_sizer.Add(self._dup_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
+        bar_sizer.Add(self._bib_btn, 0, wx.ALIGN_CENTER_VERTICAL)
+
+        bar_sizer.AddStretchSpacer(1)
+
+        # Right: Search box & Type filter (moved from left sidebar)
+        self._top_search = wx.SearchCtrl(self._top_bar, style=wx.TE_PROCESS_ENTER)
+        self._top_search.SetMinSize((self.FromDIP(270), -1))
+        self._top_search.SetDescriptiveText("Search title, author, year, tag...")
+        self._top_search.SetToolTip(
+            "Smart filters (Ctrl+F): author:shannon  year:>2010  year:1990-2020  "
+            "tag:python  has:note  has:pdf  has:doi"
+        )
+        self._top_search.ShowCancelButton(True)
+
+        self._top_type_choice = wx.Choice(
+            self._top_bar, choices=[label for label, _ in TYPE_CHOICES]
+        )
+        self._top_type_choice.SetMinSize((self.FromDIP(132), -1))
+        self._top_type_choice.SetSelection(0)
+        self._top_type_choice.SetToolTip("Filter library by item type")
+
+        bar_sizer.Add(
+            self._top_search, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 8
+        )
+        bar_sizer.Add(self._top_type_choice, 0, wx.ALIGN_CENTER_VERTICAL)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(bar_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP | wx.BOTTOM, 10)
+        self._top_bar.SetSizer(outer)
+
+        # Bindings
+        self._new_item_btn.Bind(wx.EVT_BUTTON, self._on_new_item_menu)
+        self._doi_btn.Bind(wx.EVT_BUTTON, self._on_add_by_identifier)
+        self._import_pdf_btn.Bind(wx.EVT_BUTTON, self._on_import_pdfs)
+        self._dup_btn.Bind(wx.EVT_BUTTON, self._on_show_duplicates)
+        self._bib_btn.Bind(wx.EVT_BUTTON, self._on_bibliography_menu)
+
+        self._top_search.Bind(wx.EVT_TEXT, self._on_top_search_changed)
+        self._top_search.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self._on_top_search_cancel)
+        self._top_type_choice.Bind(wx.EVT_CHOICE, self._on_top_type_changed)
+
+    def _focus_top_search(self) -> None:
+        self._top_search.SetFocus()
+        self._top_search.SelectAll()
+
+    def _on_top_search_changed(self, _event: wx.Event) -> None:
+        self.sidebar.set_external_search(self._top_search.GetValue())
+
+    def _on_top_search_cancel(self, _event: wx.Event) -> None:
+        self._top_search.SetValue("")
+        self.sidebar.set_external_search("")
+
+    def _on_top_type_changed(self, _event: wx.CommandEvent) -> None:
+        idx = self._top_type_choice.GetSelection()
+        selected_type = (
+            TYPE_CHOICES[idx][1] if 0 <= idx < len(TYPE_CHOICES) else None
+        )
+        self.sidebar.set_external_type(selected_type)
+
+    def _setup_list_icons(self) -> None:
+        img_list = wx.ImageList(16, 16)
+        self._type_icons = {}
+        self._type_tag_icons = {}
+        for item_type in ITEM_TYPES:
+            self._type_icons[item_type] = img_list.Add(
+                _make_list_icon(item_type, self._theme_mode, self._palette)
+            )
+            self._type_tag_icons[item_type] = img_list.Add(
+                _make_list_icon(f"tag_{item_type}", self._theme_mode, self._palette)
+            )
+        self._icon_pdf = img_list.Add(
+            _make_list_icon("pdf", self._theme_mode, self._palette)
+        )
+        self.item_list.AssignImageList(img_list, wx.IMAGE_LIST_SMALL)
 
     def _build_panes(self) -> None:
+        p = self._palette
+
         # Outer splitter: [Left Sidebar] | [Center + Right]
         self._outer_splitter = wx.SplitterWindow(self, style=wx.SP_LIVE_UPDATE)
+        self._outer_splitter.SetBackgroundColour(p["bg"])
         self._outer_splitter.SetMinimumPaneSize(200)
 
-        # Inner splitter: [Center Item List] | [Right Detail Notebook]
-        self._inner_splitter = wx.SplitterWindow(self._outer_splitter, style=wx.SP_LIVE_UPDATE)
+        # Inner splitter: [Center Item List] | [Right Detail Panel]
+        self._inner_splitter = wx.SplitterWindow(
+            self._outer_splitter, style=wx.SP_LIVE_UPDATE
+        )
+        self._inner_splitter.SetBackgroundColour(p["bg"])
         self._inner_splitter.SetMinimumPaneSize(340)
 
-        # Left pane (Task 3)
+        # Left pane (Task 3 — search & type moved to top bar)
         self.sidebar = CollectionSidebarPanel(
             self._outer_splitter,
             self.repo,
             on_items_changed=self.update_item_list,
+            show_search_controls=False,
         )
 
-        # Center pane (Header bar + Item list)
+        # Center pane (Warm background + Rounded card holding header & item list)
         self._center_panel = wx.Panel(self._inner_splitter)
+        self._center_panel.SetBackgroundColour(p["bg"])
+        center_outer = wx.BoxSizer(wx.VERTICAL)
+
+        self._center_card = _SurfaceCard(self._center_panel, p)
         center_sizer = wx.BoxSizer(wx.VERTICAL)
 
         header_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        self._count_label = wx.StaticText(self._center_panel, label="0 Items")
-        count_font = self._count_label.GetFont()
-        count_font.MakeBold()
+        self._count_label = wx.StaticText(self._center_card, label="0 Items")
+        count_font = self._count_label.GetFont().Bold()
+        count_font.SetPointSize(count_font.GetPointSize() + 1)
         self._count_label.SetFont(count_font)
+        self._count_label.SetForegroundColour(p["text"])
 
-        self._sort_btn = wx.Button(self._center_panel, label="Sort ▾")
+        self._sort_btn = _ActionChip(
+            self._center_card,
+            "Sort ▾",
+            p,
+            variant="neutral",
+            icon="sort",
+            pad_x=11,
+            pad_y=5,
+            min_height=30,
+            font_delta=-1,
+        )
         self._sort_btn.Bind(wx.EVT_BUTTON, self._on_sort_button)
 
         header_sizer.Add(self._count_label, 0, wx.ALIGN_CENTER_VERTICAL)
         header_sizer.AddStretchSpacer(1)
         header_sizer.Add(self._sort_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
 
+        self._center_divider = wx.Panel(self._center_card, size=(-1, 1))
+        self._center_divider.SetBackgroundColour(p["divider"])
+
         self.item_list = wx.ListCtrl(
-            self._center_panel,
-            style=wx.LC_REPORT | wx.BORDER_SUNKEN,
+            self._center_card,
+            style=wx.LC_REPORT | wx.BORDER_NONE,
         )
-        self.item_list.InsertColumn(0, "Title", width=260)
-        self.item_list.InsertColumn(1, "Creator", width=140)
-        self.item_list.InsertColumn(2, "Year", width=95)
-        self.item_list.InsertColumn(3, "Type", width=110)
-        self.item_list.InsertColumn(4, "Publication", width=160)
+        self.item_list.SetBackgroundColour(p["surface"])
+        self.item_list.SetForegroundColour(p["text"])
+        self._setup_list_icons()
+        self.item_list.InsertColumn(0, "Title", width=220)
+        self.item_list.InsertColumn(1, "Creator", width=115)
+        self.item_list.InsertColumn(2, "Year", width=72)
+        self.item_list.InsertColumn(3, "Type", width=122)
+        self.item_list.InsertColumn(4, "Publication", width=130)
+        self.item_list.InsertColumn(5, "File", width=74)
 
         self.item_list.Bind(wx.EVT_LIST_ITEM_SELECTED, self._on_item_selected)
         self.item_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._on_item_deselected)
         self.item_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_open_pdf)
         self.item_list.Bind(wx.EVT_CONTEXT_MENU, self._on_list_context_menu)
         self.item_list.Bind(wx.EVT_LIST_COL_CLICK, self._on_column_click)
+        self.item_list.Bind(wx.EVT_LEFT_DOWN, self._on_list_left_down)
+        self.item_list.Bind(wx.EVT_MOTION, self._on_list_motion)
+        self.item_list.Bind(wx.EVT_LEAVE_WINDOW, self._on_list_leave)
 
         # Task 5: Drag-and-drop PDFs onto item list
         self.item_list.SetDropTarget(PdfDropTarget(self, self.repo, on_added=self.refresh))
 
-        center_sizer.Add(header_sizer, 0, wx.EXPAND | wx.ALL, 6)
-        center_sizer.Add(self.item_list, 1, wx.EXPAND)
-        self._center_panel.SetSizer(center_sizer)
-        self._set_sort_button_label("Sort ▾")
+        center_sizer.Add(header_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
+        center_sizer.Add(self._center_divider, 0, wx.EXPAND | wx.TOP, 10)
+        center_sizer.Add(self.item_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        self._center_card.SetSizer(center_sizer)
 
-        # Right pane (Notebook: Info + NotesPanel)
-        self._right_notebook = wx.Notebook(self._inner_splitter)
+        center_outer.Add(self._center_card, 1, wx.EXPAND | wx.TOP | wx.BOTTOM, 8)
+        self._center_panel.SetSizer(center_outer)
+
+        # Right pane (Single-row 4-tab bar: Info | Notes | Tags | Collections)
+        self._right_panel = wx.Panel(self._inner_splitter)
+        self._right_panel.SetBackgroundColour(p["bg"])
+        right_sizer = wx.BoxSizer(wx.VERTICAL)
+
+        self._right_tab_bar = _RightTabBar(
+            self._right_panel,
+            ["Info", "Notes", "Tags", "Collections"],
+            p,
+            on_change=self._on_right_tab_changed,
+        )
+        right_sizer.Add(
+            self._right_tab_bar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 10
+        )
+
+        self._right_notebook = wx.Simplebook(self._right_panel)
+        self._right_notebook.SetBackgroundColour(p["bg"])
+
         self.item_form = ItemFormPanel(
             self._right_notebook,
             self.repo,
             on_saved=self._on_item_saved,
+            on_open_pdf=lambda: self._on_open_pdf(None),
+            on_delete=lambda: self._on_delete_selected(None),
+            on_restore=lambda: self._on_restore_selected(None),
         )
         self.notes_panel = NotesPanel(
             self._right_notebook,
@@ -277,17 +996,132 @@ class MainWindow(wx.Frame):
             on_tags_changed=self.sidebar.refresh_tags,
             on_collections_changed=self.sidebar.refresh,
         )
+        if hasattr(self.notes_panel, "_tab_bar"):
+            self.notes_panel._tab_bar.Hide()
+            self.notes_panel.Layout()
+
         self.sidebar.on_collections_changed = self.notes_panel.refresh_collections
 
         self._right_notebook.AddPage(self.item_form, "Info")
-        self._right_notebook.AddPage(self.notes_panel, "Notes && Tags")
+        self._right_notebook.AddPage(self.notes_panel, "Notes")
 
-        self._inner_splitter.SplitVertically(self._center_panel, self._right_notebook, 460)
+        right_sizer.Add(self._right_notebook, 1, wx.EXPAND)
+        self._right_panel.SetSizer(right_sizer)
+
+        self._inner_splitter.SplitVertically(self._center_panel, self._right_panel, 610)
         self._inner_splitter.SetSashGravity(0.6)
         self._outer_splitter.SplitVertically(self.sidebar, self._inner_splitter, 250)
         self._outer_splitter.SetSashGravity(0.0)
 
+    def apply_theme(self, mode: str = "light") -> None:
+        """Apply unified light or dark theme across all panes and top bar."""
+        self._theme_mode = mode
+        p = _get_ui_palette(mode)
+        self._palette = p
+
+        self.SetBackgroundColour(p["bg"])
+        self._top_bar.SetBackgroundColour(p["surface"])
+        self._top_divider.SetBackgroundColour(p["border"])
+        self._bar_sep.SetBackgroundColour(p["divider"])
+        for btn in self._top_bar_buttons:
+            btn.set_palette(p)
+        self._top_search.SetBackgroundColour(p["surface"])
+        self._top_search.SetForegroundColour(p["text"])
+        self._top_type_choice.SetBackgroundColour(p["surface"])
+        self._top_type_choice.SetForegroundColour(p["text"])
+
+        self._outer_splitter.SetBackgroundColour(p["bg"])
+        self._inner_splitter.SetBackgroundColour(p["bg"])
+        self._center_panel.SetBackgroundColour(p["bg"])
+        self._center_card.set_palette(p)
+        self._count_label.SetForegroundColour(p["text"])
+        self._sort_btn.set_palette(p)
+        self._center_divider.SetBackgroundColour(p["divider"])
+        self.item_list.SetBackgroundColour(p["surface"])
+        self.item_list.SetForegroundColour(p["text"])
+        self._setup_list_icons()
+        if self._items:
+            self._populate_item_rows(reload_selected=False)
+
+        self._right_panel.SetBackgroundColour(p["bg"])
+        self._right_tab_bar.set_palette(p)
+        self._right_notebook.SetBackgroundColour(p["bg"])
+
+        self.sidebar.apply_theme(mode)
+        self.item_form.apply_theme(mode)
+        self.notes_panel.apply_theme(mode)
+        self.Refresh()
+
+    def _select_right_tab(self, index: int) -> None:
+        self._right_tab_bar.set_active(index)
+        self._on_right_tab_changed(index)
+
+    def _on_right_tab_changed(self, index: int) -> None:
+        if index == 0:
+            self.notes_panel.save_pending_note()
+            self._right_notebook.SetSelection(0)
+        else:
+            self._right_notebook.SetSelection(1)
+            self.notes_panel.select_tab(index - 1)
+
     # --- List & selection syncing ------------------------------------------
+
+    def _item_has_pdf(self, item: Item) -> bool:
+        if item.id is None or not hasattr(self.repo, "list_attachments"):
+            return False
+        try:
+            attachments = self.repo.list_attachments(item.id)
+            return any(
+                getattr(att, "mime_type", "") == "application/pdf"
+                or str(getattr(att, "file_path", "")).lower().endswith(".pdf")
+                for att in attachments
+            )
+        except Exception:
+            return False
+
+    def _open_pdf_by_item_id(self, item_id: int) -> None:
+        if self._in_trash:
+            return
+        open_item_pdf(self, self.repo, item_id)
+
+    def _hit_pdf_row(self, pos: wx.Point) -> int:
+        if self._in_trash or not hasattr(self.item_list, "HitTestSubItem"):
+            return -1
+        row, flags, col = self.item_list.HitTestSubItem(pos)
+        if (
+            row != -1
+            and col == 5
+            and bool(flags & wx.LIST_HITTEST_ONITEM)
+            and 0 <= row < len(self._items)
+            and self._items[row].id in self._pdf_item_ids
+        ):
+            return row
+        return -1
+
+    def _on_list_left_down(self, event: wx.MouseEvent) -> None:
+        row = self._hit_pdf_row(event.GetPosition())
+        event.Skip()
+        if row != -1:
+            item_id = self._items[row].id
+            if item_id is not None:
+                wx.CallAfter(self._open_pdf_by_item_id, item_id)
+
+    def _on_list_motion(self, event: wx.MouseEvent) -> None:
+        event.Skip()
+        hover_pdf = self._hit_pdf_row(event.GetPosition()) != -1
+        if hover_pdf != self._list_hover_pdf:
+            self._list_hover_pdf = hover_pdf
+            self.item_list.SetCursor(
+                wx.Cursor(wx.CURSOR_HAND if hover_pdf else wx.CURSOR_ARROW)
+            )
+            self.item_list.SetToolTip("Click to open PDF" if hover_pdf else "")
+
+    def _on_list_leave(self, event: wx.MouseEvent) -> None:
+        event.Skip()
+        if self._list_hover_pdf:
+            self._list_hover_pdf = False
+            self.item_list.SetCursor(wx.Cursor(wx.CURSOR_ARROW))
+            self.item_list.SetToolTip("")
 
     def refresh(self, select_item_id: int | None = None) -> None:
         """Reload sidebar, item list, and collections."""
@@ -303,6 +1137,11 @@ class MainWindow(wx.Frame):
         self._raw_items = list(items)
         self._items = list(items)
         self._in_trash = in_trash
+        self._pdf_item_ids = {
+            item.id
+            for item in self._raw_items
+            if item.id is not None and self._item_has_pdf(item)
+        }
         self._apply_sort()
         self._populate_item_rows()
 
@@ -317,11 +1156,29 @@ class MainWindow(wx.Frame):
             self.item_list.DeleteAllItems()
 
             for idx, item in enumerate(self._items):
-                row = self.item_list.InsertItem(idx, item.title)
+                type_icon = self._type_icons.get(item.item_type, -1)
+                row = self.item_list.InsertItem(idx, item.title, type_icon)
                 self.item_list.SetItem(row, 1, format_creators_short(item))
                 self.item_list.SetItem(row, 2, extract_year(item.date) if item.date else "")
-                self.item_list.SetItem(row, 3, ITEM_TYPE_LABELS.get(item.item_type, item.item_type))
-                self.item_list.SetItem(row, 4, item.publication or item.publisher or item.university)
+                self.item_list.SetItem(
+                    row, 3, ITEM_TYPE_LABELS.get(item.item_type, item.item_type)
+                )
+                tag_icon = self._type_tag_icons.get(item.item_type, -1)
+                if tag_icon != -1:
+                    self.item_list.SetItemColumnImage(row, 3, tag_icon)
+
+                self.item_list.SetItem(
+                    row, 4, item.publication or item.publisher or item.university
+                )
+
+                has_pdf = item.id is not None and item.id in self._pdf_item_ids
+                if has_pdf:
+                    self.item_list.SetItem(row, 5, "PDF")
+                    if self._icon_pdf != -1:
+                        self.item_list.SetItemColumnImage(row, 5, self._icon_pdf)
+                else:
+                    self.item_list.SetItem(row, 5, "—")
+
                 if item.id is not None:
                     self.item_list.SetItemData(row, item.id)
                     if item.id == prev_id:
@@ -330,6 +1187,7 @@ class MainWindow(wx.Frame):
 
             if selected_row != -1:
                 self.item_list.Select(selected_row)
+                self.item_list.Focus(selected_row)
         finally:
             self.item_list.Thaw()
             self._suppress_selection_events = False
@@ -372,9 +1230,11 @@ class MainWindow(wx.Frame):
             return self._extract_year_int(item)
         if col == 3:  # Type
             return _tr_sort_key(ITEM_TYPE_LABELS.get(item.item_type, item.item_type) or "")
-        # col == 4: Publication
-        pub = item.publication or item.publisher or item.university or ""
-        return _tr_sort_key(pub)
+        if col == 4:  # Publication
+            pub = item.publication or item.publisher or item.university or ""
+            return _tr_sort_key(pub)
+        # col == 5: File (PDF attached vs none)
+        return 1 if (item.id is not None and item.id in self._pdf_item_ids) else 0
 
     def _apply_sort(self) -> None:
         if self._sort_col is None:
@@ -386,7 +1246,7 @@ class MainWindow(wx.Frame):
         non_empty: list[tuple[Any, Item]] = []
         empty: list[Item] = []
 
-        for item in self._items:
+        for item in self._raw_items:
             key = self._sort_key_for_item(item, col)
             if key is None or key == ():
                 empty.append(item)
@@ -424,7 +1284,6 @@ class MainWindow(wx.Frame):
             asc_label, desc_label = _SORT_SUBMENU_LABELS[col_idx]
             is_active = self._sort_col == col_idx
 
-            # Use CheckItem instead of RadioItem so inactive submenus stay unchecked
             asc_item = sub.AppendCheckItem(wx.ID_ANY, asc_label)
             desc_item = sub.AppendCheckItem(wx.ID_ANY, desc_label)
             asc_item.Check(is_active and not self._sort_desc)
@@ -452,6 +1311,7 @@ class MainWindow(wx.Frame):
             lambda _e: self._set_sort(None, False),
             id=reset_item.GetId(),
         )
+
         pos = wx.Point(0, self._sort_btn.GetSize().height)
         self._sort_btn.PopupMenu(menu, pos)
         menu.Destroy()
@@ -460,7 +1320,7 @@ class MainWindow(wx.Frame):
         col = event.GetColumn()
         if col < 0 or col >= len(self._column_titles):
             return
-        default_desc = col == 2
+        default_desc = col in (2, 5)
         if self._sort_col != col:
             self._set_sort(col, default_desc)
         elif self._sort_desc == default_desc:
@@ -468,27 +1328,18 @@ class MainWindow(wx.Frame):
         else:
             self._set_sort(None, False)
 
-    def _set_sort_button_label(self, label: str) -> None:
-        self._sort_btn.SetLabel(label)
-        text_w, text_h = self._sort_btn.GetTextExtent(label)
-        default_size = wx.Button.GetDefaultSize(self._center_panel)
-        min_w = max(default_size.width, text_w + self._sort_btn.FromDIP(44))
-        min_h = max(default_size.height, text_h + self._sort_btn.FromDIP(14))
-        self._sort_btn.SetMinSize((min_w, min_h))
-        self._sort_btn.InvalidateBestSize()
-        self._center_panel.Layout()
-        self._center_panel.Refresh()
-
     def _update_sort_ui(self) -> None:
         count = len(self._items)
         self._count_label.SetLabel(f"{count} Item" if count == 1 else f"{count} Items")
 
         if self._sort_col is None:
-            self._set_sort_button_label("Sort ▾")
+            self._sort_btn.SetLabel("Sort ▾")
         else:
             title = self._column_titles[self._sort_col]
             direction = "DESC" if self._sort_desc else "ASC"
-            self._set_sort_button_label(f"Sort: {title} ({direction}) ▾")
+            self._sort_btn.SetLabel(f"Sort: {title} ({direction}) ▾")
+
+        self._center_card.Layout()
 
         for col_idx, base_title in enumerate(self._column_titles):
             if col_idx == self._sort_col:
@@ -529,6 +1380,10 @@ class MainWindow(wx.Frame):
         else:
             self._selected_item_id = None
             self.item_form.set_item(None)
+            if count > 1:
+                self.item_form.set_empty_message(
+                    f"{count} items selected. Use Bibliography or right-click to act on them."
+                )
             self.notes_panel.set_item(None)
 
         status = f"{mode}: {len(self._items)} item(s)"
@@ -555,11 +1410,7 @@ class MainWindow(wx.Frame):
         self._apa_mi.Enable(can_single_cite)
         self._ieee_mi.Enable(can_single_cite)
         self._bib_sub_mi.Enable(can_bib)
-
-        self._toolbar.EnableTool(self._del_tool_id, can_delete)
-        self._toolbar.EnableTool(self._restore_tool_id, can_restore)
-        self._toolbar.EnableTool(self._open_tool_id, can_open)
-        self._toolbar.EnableTool(self._bib_tool_id, can_bib)
+        self._bib_btn.Enable(can_bib)
 
     def _on_item_saved(self, item_id: int) -> None:
         self.refresh(select_item_id=item_id)
@@ -570,8 +1421,13 @@ class MainWindow(wx.Frame):
         menu = wx.Menu()
         for item_type in ITEM_TYPES:
             mi = menu.Append(wx.ID_ANY, ITEM_TYPE_LABELS[item_type])
-            self.Bind(wx.EVT_MENU, lambda _e, t=item_type: self._create_new_item(t), mi)
-        self.PopupMenu(menu)
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda _e, t=item_type: self._create_new_item(t),
+                id=mi.GetId(),
+            )
+        pos = wx.Point(0, self._new_item_btn.GetSize().height)
+        self._new_item_btn.PopupMenu(menu, pos)
         menu.Destroy()
 
     def _create_new_item(self, item_type: str) -> None:
@@ -579,10 +1435,10 @@ class MainWindow(wx.Frame):
         self._selected_item_id = None
         self.item_form.set_item(draft, read_only=False)
         self.notes_panel.set_item(None)
-        self._right_notebook.SetSelection(0)
+        self._select_right_tab(0)
         self.item_form.focus_title()
 
-    def _on_delete_selected(self, _event: wx.CommandEvent) -> None:
+    def _on_delete_selected(self, _event: wx.CommandEvent | None) -> None:
         if self._in_trash:
             return
         items = self._get_selected_items()
@@ -595,7 +1451,7 @@ class MainWindow(wx.Frame):
         self._selected_item_id = None
         self.refresh()
 
-    def _on_restore_selected(self, _event: wx.CommandEvent) -> None:
+    def _on_restore_selected(self, _event: wx.CommandEvent | None) -> None:
         if not self._in_trash:
             return
         items = self._get_selected_items()
@@ -622,31 +1478,58 @@ class MainWindow(wx.Frame):
             self.refresh()
 
     def _on_list_context_menu(self, _event: wx.ContextMenuEvent) -> None:
-        item = self._get_selected_item()
+        count = self.item_list.GetSelectedItemCount()
         menu = wx.Menu()
         if self._in_trash:
-            if item:
-                mi_restore = menu.Append(wx.ID_ANY, "Restore from Trash")
-                self.Bind(wx.EVT_MENU, self._on_restore_selected, mi_restore)
+            if count > 0:
+                label = (
+                    "Restore from Trash"
+                    if count == 1
+                    else f"Restore {count} Items from Trash"
+                )
+                mi_restore = menu.Append(wx.ID_ANY, label)
+                menu.Bind(wx.EVT_MENU, self._on_restore_selected, id=mi_restore.GetId())
             mi_empty = menu.Append(wx.ID_ANY, "Empty Trash...")
-            self.Bind(wx.EVT_MENU, self._on_empty_trash, mi_empty)
-        elif item:
-            mi_pdf = menu.Append(wx.ID_ANY, "Open PDF")
-            self.Bind(wx.EVT_MENU, self._on_open_pdf, mi_pdf)
-            menu.AppendSeparator()
-            mi_apa = menu.Append(wx.ID_ANY, "Copy Citation (APA)")
-            self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("apa"), mi_apa)
-            mi_ieee = menu.Append(wx.ID_ANY, "Copy Citation (IEEE)")
-            self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("ieee"), mi_ieee)
-            menu.AppendSeparator()
+            menu.Bind(wx.EVT_MENU, self._on_empty_trash, id=mi_empty.GetId())
+        elif count > 0:
+            if count == 1:
+                mi_pdf = menu.Append(wx.ID_ANY, "Open PDF")
+                menu.Bind(wx.EVT_MENU, self._on_open_pdf, id=mi_pdf.GetId())
+                menu.AppendSeparator()
+                mi_apa = menu.Append(wx.ID_ANY, "Copy Citation (APA)")
+                menu.Bind(
+                    wx.EVT_MENU,
+                    lambda _e: self._on_copy_citation("apa"),
+                    id=mi_apa.GetId(),
+                )
+                mi_ieee = menu.Append(wx.ID_ANY, "Copy Citation (IEEE)")
+                menu.Bind(
+                    wx.EVT_MENU,
+                    lambda _e: self._on_copy_citation("ieee"),
+                    id=mi_ieee.GetId(),
+                )
+                menu.AppendSeparator()
+
             bib_sub = wx.Menu()
             mi_bib_apa = bib_sub.Append(wx.ID_ANY, "APA")
             mi_bib_ieee = bib_sub.Append(wx.ID_ANY, "IEEE")
-            self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("apa"), mi_bib_apa)
-            self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("ieee"), mi_bib_ieee)
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda _e: self._on_create_bibliography("apa"),
+                id=mi_bib_apa.GetId(),
+            )
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda _e: self._on_create_bibliography("ieee"),
+                id=mi_bib_ieee.GetId(),
+            )
             menu.AppendSubMenu(bib_sub, "Create Bibliography from Selection")
-            mi_del = menu.Append(wx.ID_ANY, "Move to Trash")
-            self.Bind(wx.EVT_MENU, self._on_delete_selected, mi_del)
+
+            del_label = (
+                "Move to Trash" if count == 1 else f"Move {count} Items to Trash"
+            )
+            mi_del = menu.Append(wx.ID_ANY, del_label)
+            menu.Bind(wx.EVT_MENU, self._on_delete_selected, id=mi_del.GetId())
         else:
             menu.Destroy()
             return
@@ -675,7 +1558,9 @@ class MainWindow(wx.Frame):
         if merged > 0:
             self.refresh()
 
-    def _on_open_pdf(self, _event: wx.Event) -> None:
+    def _on_open_pdf(self, _event: wx.Event | None) -> None:
+        if self._in_trash or self.item_list.GetSelectedItemCount() != 1:
+            return
         item = self._get_selected_item()
         if item is not None and item.id is not None:
             open_item_pdf(self, self.repo, item.id)
@@ -683,15 +1568,21 @@ class MainWindow(wx.Frame):
     # --- Task 4 hooks (Bibliography & BibTeX) ------------------------------
 
     def _on_copy_citation(self, style: str) -> None:
+        if self._in_trash or self.item_list.GetSelectedItemCount() != 1:
+            return
         item = self._get_selected_item()
         if item is None:
             return
         formatter = bibliography.format_apa if style == "apa" else bibliography.format_ieee
         text = formatter(item)
         if wx.TheClipboard.Open():
-            wx.TheClipboard.SetData(wx.TextDataObject(text))
-            wx.TheClipboard.Close()
+            try:
+                wx.TheClipboard.SetData(wx.TextDataObject(text))
+            finally:
+                wx.TheClipboard.Close()
             self.SetStatusText(f"Copied {style.upper()} citation to clipboard.")
+        else:
+            self.SetStatusText("Could not open clipboard. Please try again.")
 
     def _on_import_bibtex(self, _event: wx.CommandEvent) -> None:
         with wx.FileDialog(
@@ -751,10 +1642,18 @@ class MainWindow(wx.Frame):
             style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
         ) as dlg:
             if dlg.ShowModal() == wx.ID_OK:
-                content = bibtex.export_bibtex(self._items)
-                with open(dlg.GetPath(), "w", encoding="utf-8") as fh:
-                    fh.write(content)
-                self.SetStatusText(f"Exported {len(self._items)} item(s) to BibTeX.")
+                try:
+                    content = bibtex.export_bibtex(self._items)
+                    with open(dlg.GetPath(), "w", encoding="utf-8") as fh:
+                        fh.write(content)
+                    self.SetStatusText(f"Exported {len(self._items)} item(s) to BibTeX.")
+                except OSError as exc:
+                    wx.MessageBox(
+                        f"Failed to export BibTeX file:\n{exc}",
+                        "Export Error",
+                        wx.OK | wx.ICON_ERROR,
+                        self,
+                    )
 
     # --- Lifecycle ---------------------------------------------------------
 
@@ -780,17 +1679,30 @@ class MainWindow(wx.Frame):
             return
         text = format_bibliography(items, style)
         if wx.TheClipboard.Open():
-            wx.TheClipboard.SetData(wx.TextDataObject(text))
-            wx.TheClipboard.Close()
+            try:
+                wx.TheClipboard.SetData(wx.TextDataObject(text))
+            finally:
+                wx.TheClipboard.Close()
             self.SetStatusText(
                 f"Copied {style.upper()} bibliography for {len(items)} item(s) to clipboard."
             )
+        else:
+            self.SetStatusText("Could not open clipboard. Please try again.")
 
     def _on_bibliography_menu(self, _event: wx.CommandEvent) -> None:
         menu = wx.Menu()
         mi_apa = menu.Append(wx.ID_ANY, "APA")
         mi_ieee = menu.Append(wx.ID_ANY, "IEEE")
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("apa"), mi_apa)
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("ieee"), mi_ieee)
-        self.PopupMenu(menu)
+        menu.Bind(
+            wx.EVT_MENU,
+            lambda _e: self._on_create_bibliography("apa"),
+            id=mi_apa.GetId(),
+        )
+        menu.Bind(
+            wx.EVT_MENU,
+            lambda _e: self._on_create_bibliography("ieee"),
+            id=mi_ieee.GetId(),
+        )
+        pos = wx.Point(0, self._bib_btn.GetSize().height)
+        self._bib_btn.PopupMenu(menu, pos)
         menu.Destroy()
