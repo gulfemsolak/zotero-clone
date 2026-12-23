@@ -5,8 +5,9 @@ from __future__ import annotations
 import pytest
 
 from app.db import fake_repository, repository
-from app.db.demo_library import DEMO_COLLECTIONS, DEMO_NOTES, load_demo_library
+from app.db.demo_library import DEMO_COLLECTIONS, DEMO_NOTES, DEMO_PDFS, load_demo_library
 from app.models import Item, Note
+from app.services.attachments import get_pdf_path
 
 
 @pytest.fixture(params=["fake", "sqlite"])
@@ -91,3 +92,36 @@ def test_demo_library_survives_reopening_the_database(tmp_path):
     assert len(repository.list_items()) == added
     assert load_demo_library(repository) == 0
     repository.connect(":memory:")
+
+
+def attached_pdfs(repo) -> dict[str, str]:
+    """{item title: absolute PDF path} for every item with a PDF."""
+    paths = {item.title: get_pdf_path(item.id, repo) for item in repo.list_items()}
+    return {title: path for title, path in paths.items() if path}
+
+
+def test_links_the_demo_pdfs_it_finds(repo, tmp_path):
+    for _, file_name in DEMO_PDFS:
+        (tmp_path / file_name).write_bytes(b"%PDF-1.4")
+    load_demo_library(repo, pdf_folder=tmp_path)
+    attached = attached_pdfs(repo)
+    assert len(attached) == len(DEMO_PDFS)
+    for title_start, file_name in DEMO_PDFS:
+        [path] = [p for title, p in attached.items() if title.startswith(title_start)]
+        assert path == str((tmp_path / file_name).resolve())
+
+
+def test_missing_demo_pdfs_are_skipped(repo, tmp_path):
+    assert load_demo_library(repo, pdf_folder=tmp_path / "no_such_folder") >= 12
+    assert attached_pdfs(repo) == {}
+    (tmp_path / "pep8.pdf").write_bytes(b"%PDF-1.4")
+    load_demo_library(repo, reset=True, pdf_folder=tmp_path)
+    assert len(attached_pdfs(repo)) == 1
+
+
+def test_repeated_resets_create_no_extra_files(repo, tmp_path):
+    (tmp_path / "attention.pdf").write_bytes(b"%PDF-1.4")
+    for _ in range(2):
+        load_demo_library(repo, reset=True, pdf_folder=tmp_path)
+        assert [file.name for file in tmp_path.iterdir()] == ["attention.pdf"]
+        assert len(attached_pdfs(repo)) == 1

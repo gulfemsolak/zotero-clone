@@ -17,10 +17,10 @@ from pathlib import Path
 from typing import Callable
 
 from pypdf import PdfReader
-from pypdf.errors import PyPdfError
+from pypdf.errors import DependencyError, PyPdfError
 
 from app.models import Attachment, Creator, Item
-from app.services.attachments import ATTACHMENTS_DIR, to_stored_path
+from app.services.attachments import ATTACHMENTS_DIR, to_absolute_path, to_stored_path
 from app.services.duplicates import find_duplicate
 from app.services.identifiers import find_doi_in_text
 from app.services.metadata import MetadataError, fetch_by_doi
@@ -94,6 +94,52 @@ def save_imported_pdf(
     item_id = repo.add_item(result.item)
     repo.add_attachment(Attachment(item_id, stored_path, title="Full Text PDF"))
     return PdfAddOutcome(result.item, added=True)
+
+
+def attach_pdf_to_item(
+    path: str, item_id: int, repo, folder: Path = ATTACHMENTS_DIR
+) -> Attachment:
+    """Copy a PDF into the attachments folder and attach it to an existing item.
+
+    Only the attachment is added: the item's own fields are not changed and
+    nothing is looked up online. Raises PdfImportError if the file is not a
+    readable PDF, and KeyError if the item does not exist.
+    """
+    _check_attachable(path)
+    stored_path = copy_to_attachments(path, folder)
+    attachment = Attachment(item_id, stored_path, title="Full Text PDF")
+    try:
+        repo.add_attachment(attachment)
+    except Exception:
+        # Without a record nobody could find the copy again.
+        Path(to_absolute_path(stored_path)).unlink(missing_ok=True)
+        raise
+    return attachment
+
+
+def _check_attachable(path: str) -> None:
+    """Raise PdfImportError unless `path` is a .pdf file whose pages can be read.
+
+    Password-protected PDFs are accepted: we cannot read their pages, but the
+    system's PDF viewer asks for the password when the user opens them.
+    """
+    name = Path(path).name
+    if Path(path).suffix.lower() != ".pdf":
+        # Attachments are recognised as PDFs by this extension.
+        raise PdfImportError(f"'{name}' is not a .pdf file.")
+    try:
+        reader = _open_pdf(path)
+        has_pages = reader.is_encrypted or len(reader.pages) > 0
+    except PdfImportError:
+        raise
+    except DependencyError:
+        # AES-encrypted: pypdf needs an extra package only to decrypt it.
+        return
+    except Exception as error:
+        # Damaged files can fail inside pypdf in many ways, not only PyPdfError.
+        raise PdfImportError(f"Could not read '{name}' as a PDF.") from error
+    if not has_pages:
+        raise PdfImportError(f"'{name}' has no pages.")
 
 
 def import_pdf(path: str, on_step: StepCallback | None = None) -> PdfImportResult:

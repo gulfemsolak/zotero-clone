@@ -437,6 +437,14 @@ class _ActionChip(wx.Panel):
         self._palette = palette
         self.Refresh()
 
+    def SetLabel(self, label: str) -> None:  # noqa: N802
+        self._label = label
+        self.InvalidateBestSize()
+        self.SetMinSize(self.DoGetBestSize())
+        if self.GetParent():
+            self.GetParent().Layout()
+        self.Refresh()
+
     def Enable(self, enable: bool = True) -> bool:  # noqa: N802
         self._enabled = enable
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND if enable else wx.CURSOR_ARROW))
@@ -640,6 +648,7 @@ class ItemFormPanel(wx.ScrolledWindow):
         on_open_pdf: Callable[[], None] | None = None,
         on_delete: Callable[[], None] | None = None,
         on_restore: Callable[[], None] | None = None,
+        on_add_pdf: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent, style=wx.VSCROLL | wx.BORDER_NONE)
         self.repo = repo
@@ -647,6 +656,8 @@ class ItemFormPanel(wx.ScrolledWindow):
         self.on_open_pdf = on_open_pdf
         self.on_delete = on_delete
         self.on_restore = on_restore
+        self.on_add_pdf = on_add_pdf
+        self._view_has_pdf: bool = False
 
         self._theme_mode: str = _default_theme_mode()
         self._palette = _get_palette(self._theme_mode)
@@ -1144,6 +1155,10 @@ class ItemFormPanel(wx.ScrolledWindow):
 
     # --- Public state API --------------------------------------------------
 
+    def is_editing(self) -> bool:
+        """True while the edit form (existing item or new draft) is open."""
+        return self._editing
+
     def set_empty_message(self, message: str) -> None:
         """Customize placeholder text (e.g., when multiple items are selected)."""
         self._empty_label.SetLabel(message)
@@ -1257,10 +1272,12 @@ class ItemFormPanel(wx.ScrolledWindow):
             self._btn_view_delete.Hide()
             self._btn_view_restore.Show(self.on_restore is not None)
         else:
-            self._btn_view_open_pdf.Show(self.on_open_pdf is not None)
-            self._btn_view_open_pdf.Enable(has_pdf)
+            self._view_has_pdf = has_pdf
+            pdf_action = self.on_open_pdf if has_pdf else self.on_add_pdf
+            self._btn_view_open_pdf.Show(pdf_action is not None)
+            self._btn_view_open_pdf.SetLabel("Open PDF" if has_pdf else "Add PDF")
             self._btn_view_open_pdf.SetToolTip(
-                "Open attached PDF" if has_pdf else "No PDF attached to this item"
+                "Open attached PDF" if has_pdf else "Add a PDF to this item"
             )
             self._btn_view_edit.Show(True)
             self._btn_view_delete.Show(self.on_delete is not None)
@@ -1358,8 +1375,9 @@ class ItemFormPanel(wx.ScrolledWindow):
         self._title_ctrl.SetFocus()
 
     def _on_view_open_pdf(self, _event: wx.Event) -> None:
-        if self.on_open_pdf is not None:
-            self.on_open_pdf()
+        action = self.on_open_pdf if self._view_has_pdf else self.on_add_pdf
+        if action is not None:
+            action()
 
     def _on_view_delete(self, _event: wx.Event) -> None:
         if self.on_delete is not None:

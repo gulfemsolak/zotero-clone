@@ -120,6 +120,7 @@ self.item_list.SetDropTarget(PdfDropTarget(self, repo, on_added=self.refresh))
 import_pdfs_with_progress(self, repo, paths, on_added=self.refresh)
 merged = show_duplicates(self, repo)
 open_item_pdf(self, repo, item_id)
+added = attach_pdf_with_dialog(self, repo, item_id)
 ```
 
 - `add_item_by_identifier` opens the "Add Item by Identifier" dialog, fetches metadata for a DOI or ISBN, and returns the new item's id (or `None` if cancelled).
@@ -127,6 +128,7 @@ open_item_pdf(self, repo, item_id)
 - `import_pdfs_with_progress` does the same for paths chosen in a file dialog (e.g. a File → Import PDF… menu item), showing a progress checklist.
 - `show_duplicates` opens the duplicates dialog where the user can merge items, and returns how many merges were made, so the list only needs refreshing if it is above 0.
 - `open_item_pdf` opens the item's PDF in the system's viewer (call it on item double-click or from an "Open PDF" menu item); it asks which one if there are several and shows a message if there is none or the file is missing.
+- `attach_pdf_with_dialog` lets the user choose a PDF for an item that is already in the library and returns `True` if it was attached (refresh the list then).
 
 ### Task 3 integration (for Task 2)
 

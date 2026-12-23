@@ -16,11 +16,14 @@ from __future__ import annotations
 from pathlib import Path
 from types import ModuleType
 
-from app.models import Collection, Note
+from app.models import Attachment, Collection, Note
+from app.services.attachments import to_stored_path
 from app.services.bibtex import import_bibtex
 
 # app/db/demo_library.py -> parents[2] is the project root.
 DEMO_FILE = Path(__file__).resolve().parents[2] / "scripts" / "demo_data.bib"
+# The PDFs are not in git; scripts/demo_pdfs/README.md lists the expected files.
+DEMO_PDF_DIR = DEMO_FILE.parent / "demo_pdfs"
 
 # (collection name, parent collection name or None, start of each item title).
 # Parents must come before their children. An item may be in several collections.
@@ -64,18 +67,31 @@ DEMO_NOTES: list[tuple[str, str]] = [
      "Uses the same stack as our project (wxPython + SQLite)."),
 ]
 
+# (start of the item title, file name in DEMO_PDF_DIR)
+DEMO_PDFS: list[tuple[str, str]] = [
+    ("Attention Is All You Need", "attention.pdf"),
+    ("A Mathematical Theory of Communication", "shannon-1948.pdf"),
+    ("A Symbolic Analysis of Relay", "shannon-1940.pdf"),
+    ("PEP 8", "pep8.pdf"),
+]
+
 
 def library_is_empty(repo: ModuleType) -> bool:
     """True if repo has no items (also none in the trash) and no collections."""
     return not repo.list_items() and not repo.list_trash() and not repo.list_collections()
 
 
-def load_demo_library(repo: ModuleType, reset: bool = False) -> int:
+def load_demo_library(
+    repo: ModuleType, reset: bool = False, pdf_folder: Path = DEMO_PDF_DIR
+) -> int:
     """Fill the library with the demo references and return how many were added.
 
     If the library already has data, nothing is changed and 0 is returned,
     so calling this on every app start is safe. With reset=True all existing
     data is deleted first.
+
+    The DEMO_PDFS found in pdf_folder are attached where they are, not copied,
+    so repeated resets leave no extra files. Missing PDFs are skipped.
     """
     if reset:
         repo.reset()
@@ -95,6 +111,12 @@ def load_demo_library(repo: ModuleType, reset: bool = False) -> int:
 
     for start, text in DEMO_NOTES:
         repo.add_note(Note(_find_item(ids_by_title, start), text))
+
+    for start, file_name in DEMO_PDFS:
+        pdf = pdf_folder / file_name
+        if pdf.is_file():
+            repo.add_attachment(Attachment(
+                _find_item(ids_by_title, start), to_stored_path(pdf), title="Full Text PDF"))
 
     return len(items)
 

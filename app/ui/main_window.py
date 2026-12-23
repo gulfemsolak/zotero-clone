@@ -18,6 +18,7 @@ from app.ui.notes_panel import NotesPanel
 from app.ui.task5 import (
     PdfDropTarget,
     add_item_by_identifier,
+    attach_pdf_with_dialog,
     import_pdfs_with_progress,
     open_item_pdf,
     show_duplicates,
@@ -595,7 +596,8 @@ class MainWindow(wx.Frame):
         self._raw_items: list[Item] = []
         self._items: list[Item] = []
         self._pdf_item_ids: set[int] = set()
-        self._list_hover_pdf: bool = False
+        self._list_hover_tip: str = ""
+        self._keep_form: bool = False
         self._in_trash: bool = False
         self._selected_item_id: int | None = None
         self._sort_col: int | None = None
@@ -677,6 +679,9 @@ class MainWindow(wx.Frame):
         tools_menu = wx.Menu()
         self._open_pdf_mi = tools_menu.Append(wx.ID_ANY, "&Open PDF\tCtrl+O")
         self.Bind(wx.EVT_MENU, self._on_open_pdf, self._open_pdf_mi)
+
+        self._add_pdf_mi = tools_menu.Append(wx.ID_ANY, "A&dd PDF...")
+        self.Bind(wx.EVT_MENU, self._on_add_pdf, self._add_pdf_mi)
 
         tools_menu.AppendSeparator()
         self._apa_mi = tools_menu.Append(wx.ID_ANY, "Copy Citation (&APA)")
@@ -937,11 +942,11 @@ class MainWindow(wx.Frame):
         self.item_list.SetBackgroundColour(p["surface"])
         self.item_list.SetForegroundColour(p["text"])
         self._setup_list_icons()
-        self.item_list.InsertColumn(0, "Title", width=220)
+        self.item_list.InsertColumn(0, "Title", width=185)
         self.item_list.InsertColumn(1, "Creator", width=115)
         self.item_list.InsertColumn(2, "Year", width=72)
         self.item_list.InsertColumn(3, "Type", width=122)
-        self.item_list.InsertColumn(4, "Publication", width=130)
+        self.item_list.InsertColumn(4, "Publication", width=90)
         self.item_list.InsertColumn(5, "File", width=74)
 
         self.item_list.Bind(wx.EVT_LIST_ITEM_SELECTED, self._on_item_selected)
@@ -989,6 +994,7 @@ class MainWindow(wx.Frame):
             on_open_pdf=lambda: self._on_open_pdf(None),
             on_delete=lambda: self._on_delete_selected(None),
             on_restore=lambda: self._on_restore_selected(None),
+            on_add_pdf=lambda: self._on_add_pdf(None),
         )
         self.notes_panel = NotesPanel(
             self._right_notebook,
@@ -1084,7 +1090,25 @@ class MainWindow(wx.Frame):
             return
         open_item_pdf(self, self.repo, item_id)
 
-    def _hit_pdf_row(self, pos: wx.Point) -> int:
+    def _add_pdf_by_item_id(self, item_id: int) -> None:
+        if self._in_trash or not attach_pdf_with_dialog(self, self.repo, item_id):
+            return
+        if not self.item_form.is_editing():
+            self.refresh(select_item_id=item_id)
+            return
+        # Refresh around the open edit form: its unsaved text and the
+        # selected row must survive. A new draft has no id of its own.
+        form_item_id = self._selected_item_id
+        selected = self._get_selected_item()
+        self._keep_form = True
+        try:
+            self.refresh(select_item_id=selected.id if selected else None)
+        finally:
+            self._keep_form = False
+            self._selected_item_id = form_item_id
+
+    def _hit_file_row(self, pos: wx.Point) -> int:
+        """Row whose File cell is at pos, or -1 (always -1 in the trash)."""
         if self._in_trash or not hasattr(self.item_list, "HitTestSubItem"):
             return -1
         row, flags, col = self.item_list.HitTestSubItem(pos)
@@ -1093,33 +1117,44 @@ class MainWindow(wx.Frame):
             and col == 5
             and bool(flags & wx.LIST_HITTEST_ONITEM)
             and 0 <= row < len(self._items)
-            and self._items[row].id in self._pdf_item_ids
         ):
             return row
         return -1
 
     def _on_list_left_down(self, event: wx.MouseEvent) -> None:
-        row = self._hit_pdf_row(event.GetPosition())
+        row = self._hit_file_row(event.GetPosition())
+        item_id = self._items[row].id if row != -1 else None
+        if item_id is not None and item_id not in self._pdf_item_ids:
+            # Selecting another row would reload the form, so while editing
+            # the click only adds the PDF and leaves the selection alone.
+            if not self.item_form.is_editing():
+                event.Skip()
+            wx.CallAfter(self._add_pdf_by_item_id, item_id)
+            return
         event.Skip()
-        if row != -1:
-            item_id = self._items[row].id
-            if item_id is not None:
-                wx.CallAfter(self._open_pdf_by_item_id, item_id)
+        if item_id is not None:
+            wx.CallAfter(self._open_pdf_by_item_id, item_id)
 
     def _on_list_motion(self, event: wx.MouseEvent) -> None:
         event.Skip()
-        hover_pdf = self._hit_pdf_row(event.GetPosition()) != -1
-        if hover_pdf != self._list_hover_pdf:
-            self._list_hover_pdf = hover_pdf
+        row = self._hit_file_row(event.GetPosition())
+        if row == -1:
+            tip = ""
+        elif self._items[row].id in self._pdf_item_ids:
+            tip = "Click to open PDF"
+        else:
+            tip = "Click to add a PDF"
+        if tip != self._list_hover_tip:
+            self._list_hover_tip = tip
             self.item_list.SetCursor(
-                wx.Cursor(wx.CURSOR_HAND if hover_pdf else wx.CURSOR_ARROW)
+                wx.Cursor(wx.CURSOR_HAND if tip else wx.CURSOR_ARROW)
             )
-            self.item_list.SetToolTip("Click to open PDF" if hover_pdf else "")
+            self.item_list.SetToolTip(tip)
 
     def _on_list_leave(self, event: wx.MouseEvent) -> None:
         event.Skip()
-        if self._list_hover_pdf:
-            self._list_hover_pdf = False
+        if self._list_hover_tip:
+            self._list_hover_tip = ""
             self.item_list.SetCursor(wx.Cursor(wx.CURSOR_ARROW))
             self.item_list.SetToolTip("")
 
@@ -1177,7 +1212,7 @@ class MainWindow(wx.Frame):
                     if self._icon_pdf != -1:
                         self.item_list.SetItemColumnImage(row, 5, self._icon_pdf)
                 else:
-                    self.item_list.SetItem(row, 5, "—")
+                    self.item_list.SetItem(row, 5, "—" if self._in_trash else "Add PDF")
 
                 if item.id is not None:
                     self.item_list.SetItemData(row, item.id)
@@ -1194,10 +1229,10 @@ class MainWindow(wx.Frame):
 
         if selected_row != -1 and selected_item is not None:
             self.item_list.EnsureVisible(selected_row)
-            if reload_selected:
+            if reload_selected and not self._keep_form:
                 self.item_form.set_item(selected_item, read_only=self._in_trash)
                 self.notes_panel.set_item(selected_item, read_only=self._in_trash)
-        else:
+        elif not self._keep_form:
             self._selected_item_id = None
             self.item_form.set_item(None)
             self.notes_panel.set_item(None)
@@ -1401,12 +1436,15 @@ class MainWindow(wx.Frame):
         can_delete = has_selection and not in_trash
         can_restore = has_selection and in_trash
         can_open = single_selection and not in_trash
+        selected = self._get_selected_item() if can_open else None
+        can_add_pdf = selected is not None and selected.id not in self._pdf_item_ids
         can_single_cite = single_selection and not in_trash
         can_bib = has_selection and not in_trash
 
         self._delete_mi.Enable(can_delete)
         self._restore_mi.Enable(can_restore)
         self._open_pdf_mi.Enable(can_open)
+        self._add_pdf_mi.Enable(can_add_pdf)
         self._apa_mi.Enable(can_single_cite)
         self._ieee_mi.Enable(can_single_cite)
         self._bib_sub_mi.Enable(can_bib)
@@ -1493,8 +1531,13 @@ class MainWindow(wx.Frame):
             menu.Bind(wx.EVT_MENU, self._on_empty_trash, id=mi_empty.GetId())
         elif count > 0:
             if count == 1:
-                mi_pdf = menu.Append(wx.ID_ANY, "Open PDF")
-                menu.Bind(wx.EVT_MENU, self._on_open_pdf, id=mi_pdf.GetId())
+                item = self._get_selected_item()
+                if item is not None and item.id in self._pdf_item_ids:
+                    mi_pdf = menu.Append(wx.ID_ANY, "Open PDF")
+                    menu.Bind(wx.EVT_MENU, self._on_open_pdf, id=mi_pdf.GetId())
+                else:
+                    mi_pdf = menu.Append(wx.ID_ANY, "Add PDF...")
+                    menu.Bind(wx.EVT_MENU, self._on_add_pdf, id=mi_pdf.GetId())
                 menu.AppendSeparator()
                 mi_apa = menu.Append(wx.ID_ANY, "Copy Citation (APA)")
                 menu.Bind(
@@ -1564,6 +1607,13 @@ class MainWindow(wx.Frame):
         item = self._get_selected_item()
         if item is not None and item.id is not None:
             open_item_pdf(self, self.repo, item.id)
+
+    def _on_add_pdf(self, _event: wx.Event | None) -> None:
+        if self._in_trash or self.item_list.GetSelectedItemCount() != 1:
+            return
+        item = self._get_selected_item()
+        if item is not None and item.id is not None:
+            self._add_pdf_by_item_id(item.id)
 
     # --- Task 4 hooks (Bibliography & BibTeX) ------------------------------
 
