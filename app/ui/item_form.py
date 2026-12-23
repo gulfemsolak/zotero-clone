@@ -1373,6 +1373,7 @@ class ItemFormPanel(wx.ScrolledWindow):
         self._status_label.SetLabel("")
         self._set_mode(editing=True)
         self._title_ctrl.SetFocus()
+        self._title_ctrl.SetInsertionPointEnd()
 
     def _on_view_open_pdf(self, _event: wx.Event) -> None:
         action = self.on_open_pdf if self._view_has_pdf else self.on_add_pdf
