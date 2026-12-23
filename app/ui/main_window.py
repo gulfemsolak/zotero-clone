@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import unicodedata
 import wx
 
 from app.services import bibliography, bibtex
 from app.services.bibliography import format_bibliography
 from app.services.duplicates import extract_year
-from app.db.text_search import fold_for_search
 from app.models import ITEM_TYPES, Item
 from app.ui.collection_tree import CollectionSidebarPanel
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
@@ -36,6 +36,45 @@ def format_creators_short(item: Item) -> str:
     return f"{first} et al."
 
 
+# 29 Turkish letters + q, w, x in standard international positions
+_TR_ALPHABET = "abcçdefgğhıijklmnoöpqrsştuüvwxyz"
+_TR_RANK: dict[str, int] = {ch: idx for idx, ch in enumerate(_TR_ALPHABET)}
+
+_SORT_SUBMENU_LABELS: tuple[tuple[str, str], ...] = (
+    ("ASC (A–Z)", "DESC (Z–A)"),          # Title
+    ("ASC (A–Z)", "DESC (Z–A)"),          # Creator
+    ("ASC (Old–New)", "DESC (New–Old)"),  # Year
+    ("ASC (A–Z)", "DESC (Z–A)"),          # Type
+    ("ASC (A–Z)", "DESC (Z–A)"),          # Publication
+)
+
+
+def _tr_sort_key(text: str) -> tuple[tuple[int, int], ...]:
+    """Cross-platform, case-insensitive Turkish alphabetical sort key."""
+    if not text:
+        return ()
+    normalized = unicodedata.normalize("NFC", text).strip()
+    lowered = normalized.replace("İ", "i").replace("I", "ı").lower().replace("i\u0307", "i")
+
+    result: list[tuple[int, int]] = []
+    for ch in lowered:
+        rank = _TR_RANK.get(ch)
+        if rank is not None:
+            result.append((1, rank))
+        elif ch.isspace():
+            result.append((0, 0))
+        elif ch.isdigit():
+            result.append((0, 1 + ord(ch)))
+        else:
+            base = unicodedata.normalize("NFD", ch)[0]
+            base_rank = _TR_RANK.get(base)
+            if base_rank is not None:
+                result.append((1, base_rank))
+            else:
+                result.append((2, ord(ch)))
+    return tuple(result)
+
+
 class MainWindow(wx.Frame):
     """Main 3-pane Zotero clone window."""
 
@@ -43,6 +82,7 @@ class MainWindow(wx.Frame):
         super().__init__(None, title="Zotero Clone", size=(1280, 760))
         self.repo = repo
         self._items: list[Item] = []
+        self._raw_items: list[Item] = []
         self._in_trash: bool = False
         self._selected_item_id: int | None = None
         self._sort_col: int | None = None
@@ -183,15 +223,31 @@ class MainWindow(wx.Frame):
             on_items_changed=self.update_item_list,
         )
 
-        # Center pane (Item list)
+        # Center pane (Header bar + Item list)
+        self._center_panel = wx.Panel(self._inner_splitter)
+        center_sizer = wx.BoxSizer(wx.VERTICAL)
+
+        header_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        self._count_label = wx.StaticText(self._center_panel, label="0 Items")
+        count_font = self._count_label.GetFont()
+        count_font.MakeBold()
+        self._count_label.SetFont(count_font)
+
+        self._sort_btn = wx.Button(self._center_panel, label="Sort ▾")
+        self._sort_btn.Bind(wx.EVT_BUTTON, self._on_sort_button)
+
+        header_sizer.Add(self._count_label, 0, wx.ALIGN_CENTER_VERTICAL)
+        header_sizer.AddStretchSpacer(1)
+        header_sizer.Add(self._sort_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
+
         self.item_list = wx.ListCtrl(
-            self._inner_splitter,
+            self._center_panel,
             style=wx.LC_REPORT | wx.BORDER_SUNKEN,
         )
         self.item_list.InsertColumn(0, "Title", width=260)
         self.item_list.InsertColumn(1, "Creator", width=140)
-        self.item_list.InsertColumn(2, "Year", width=65)
-        self.item_list.InsertColumn(3, "Type", width=105)
+        self.item_list.InsertColumn(2, "Year", width=95)
+        self.item_list.InsertColumn(3, "Type", width=110)
         self.item_list.InsertColumn(4, "Publication", width=160)
 
         self.item_list.Bind(wx.EVT_LIST_ITEM_SELECTED, self._on_item_selected)
@@ -202,6 +258,11 @@ class MainWindow(wx.Frame):
 
         # Task 5: Drag-and-drop PDFs onto item list
         self.item_list.SetDropTarget(PdfDropTarget(self, self.repo, on_added=self.refresh))
+
+        center_sizer.Add(header_sizer, 0, wx.EXPAND | wx.ALL, 6)
+        center_sizer.Add(self.item_list, 1, wx.EXPAND)
+        self._center_panel.SetSizer(center_sizer)
+        self._set_sort_button_label("Sort ▾")
 
         # Right pane (Notebook: Info + NotesPanel)
         self._right_notebook = wx.Notebook(self._inner_splitter)
@@ -221,7 +282,7 @@ class MainWindow(wx.Frame):
         self._right_notebook.AddPage(self.item_form, "Info")
         self._right_notebook.AddPage(self.notes_panel, "Notes && Tags")
 
-        self._inner_splitter.SplitVertically(self.item_list, self._right_notebook, 460)
+        self._inner_splitter.SplitVertically(self._center_panel, self._right_notebook, 460)
         self._inner_splitter.SetSashGravity(0.6)
         self._outer_splitter.SplitVertically(self.sidebar, self._inner_splitter, 250)
         self._outer_splitter.SetSashGravity(0.0)
@@ -239,10 +300,10 @@ class MainWindow(wx.Frame):
         """Populate the center list from sidebar filter results."""
         if not hasattr(self, "item_list") or not hasattr(self, "notes_panel"):
             return
+        self._raw_items = list(items)
         self._items = list(items)
         self._in_trash = in_trash
-        if self._sort_col is not None:
-            self._items = self._get_sorted_items(self._items, self._sort_col, self._sort_desc)
+        self._apply_sort()
         self._populate_item_rows()
 
     def _populate_item_rows(self, reload_selected: bool = True) -> None:
@@ -291,67 +352,156 @@ class MainWindow(wx.Frame):
         if count > 0:
             status += f" — {count} selected"
         self.SetStatusText(status)
+        self._update_sort_ui()
+
+    # --- Sorting -----------------------------------------------------------
+
+    @staticmethod
+    def _extract_year_int(item: Item) -> int | None:
+        if not item.date:
+            return None
+        raw = str(extract_year(item.date)).strip()
+        return int(raw) if raw.isdigit() else None
+
+    def _sort_key_for_item(self, item: Item, col: int) -> Any:
+        if col == 0:  # Title
+            return _tr_sort_key(item.title or "")
+        if col == 1:  # Creator
+            return _tr_sort_key(format_creators_short(item) or "")
+        if col == 2:  # Year
+            return self._extract_year_int(item)
+        if col == 3:  # Type
+            return _tr_sort_key(ITEM_TYPE_LABELS.get(item.item_type, item.item_type) or "")
+        # col == 4: Publication
+        pub = item.publication or item.publisher or item.university or ""
+        return _tr_sort_key(pub)
+
+    def _apply_sort(self) -> None:
+        if self._sort_col is None:
+            self._items = list(self._raw_items)
+            return
+        col = self._sort_col
+        desc = self._sort_desc
+
+        non_empty: list[tuple[Any, Item]] = []
+        empty: list[Item] = []
+
+        for item in self._items:
+            key = self._sort_key_for_item(item, col)
+            if key is None or key == ():
+                empty.append(item)
+            else:
+                non_empty.append((key, item))
+
+        # Secondary tie-breaker (Python Timsort is stable)
+        if col == 1:
+            non_empty.sort(key=lambda pair: _tr_sort_key(pair[1].title or ""))
+            dated = [p for p in non_empty if self._extract_year_int(p[1]) is not None]
+            undated = [p for p in non_empty if self._extract_year_int(p[1]) is None]
+            dated.sort(key=lambda pair: self._extract_year_int(pair[1]) or 0, reverse=True)
+            non_empty = dated + undated
+        elif col != 0:
+            non_empty.sort(key=lambda pair: _tr_sort_key(pair[1].title or ""))
+
+        # Primary sort
+        non_empty.sort(key=lambda pair: pair[0], reverse=desc)
+
+        # Keep empty-field rows (e.g., missing Year) at the bottom in both ASC and DESC
+        empty.sort(key=lambda item: _tr_sort_key(item.title or ""))
+
+        self._items = [item for _, item in non_empty] + empty
+
+    def _set_sort(self, col: int | None, desc: bool = False) -> None:
+        self._sort_col = col
+        self._sort_desc = False if col is None else desc
+        self._apply_sort()
+        self._populate_item_rows(reload_selected=False)
+
+    def _on_sort_button(self, _event: wx.CommandEvent) -> None:
+        menu = wx.Menu()
+        for col_idx, title in enumerate(self._column_titles):
+            sub = wx.Menu()
+            asc_label, desc_label = _SORT_SUBMENU_LABELS[col_idx]
+            is_active = self._sort_col == col_idx
+
+            # Use CheckItem instead of RadioItem so inactive submenus stay unchecked
+            asc_item = sub.AppendCheckItem(wx.ID_ANY, asc_label)
+            desc_item = sub.AppendCheckItem(wx.ID_ANY, desc_label)
+            asc_item.Check(is_active and not self._sort_desc)
+            desc_item.Check(is_active and self._sort_desc)
+
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda _e, c=col_idx: self._set_sort(c, False),
+                id=asc_item.GetId(),
+            )
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda _e, c=col_idx: self._set_sort(c, True),
+                id=desc_item.GetId(),
+            )
+
+            field_label = f"• {title}" if is_active else title
+            menu.AppendSubMenu(sub, field_label)
+
+        menu.AppendSeparator()
+        reset_item = menu.Append(wx.ID_ANY, "Reset Sort (Default)")
+        reset_item.Enable(self._sort_col is not None)
+        menu.Bind(
+            wx.EVT_MENU,
+            lambda _e: self._set_sort(None, False),
+            id=reset_item.GetId(),
+        )
+        pos = wx.Point(0, self._sort_btn.GetSize().height)
+        self._sort_btn.PopupMenu(menu, pos)
+        menu.Destroy()
 
     def _on_column_click(self, event: wx.ListEvent) -> None:
         col = event.GetColumn()
         if col < 0 or col >= len(self._column_titles):
             return
-        if self._sort_col == col:
-            self._sort_desc = not self._sort_desc
+        default_desc = col == 2
+        if self._sort_col != col:
+            self._set_sort(col, default_desc)
+        elif self._sort_desc == default_desc:
+            self._set_sort(col, not default_desc)
         else:
-            self._sort_col = col
-            self._sort_desc = False
+            self._set_sort(None, False)
 
-        self._update_column_headers()
-        self._items = self._get_sorted_items(self._items, self._sort_col, self._sort_desc)
-        self._populate_item_rows(reload_selected=False)
+    def _set_sort_button_label(self, label: str) -> None:
+        self._sort_btn.SetLabel(label)
+        text_w, text_h = self._sort_btn.GetTextExtent(label)
+        default_size = wx.Button.GetDefaultSize(self._center_panel)
+        min_w = max(default_size.width, text_w + self._sort_btn.FromDIP(44))
+        min_h = max(default_size.height, text_h + self._sort_btn.FromDIP(14))
+        self._sort_btn.SetMinSize((min_w, min_h))
+        self._sort_btn.InvalidateBestSize()
+        self._center_panel.Layout()
+        self._center_panel.Refresh()
 
-    def _update_column_headers(self) -> None:
-        for idx, base_title in enumerate(self._column_titles):
-            if idx == self._sort_col:
-                arrow = " ▼" if self._sort_desc else " ▲"
-                label = f"{base_title}{arrow}"
+    def _update_sort_ui(self) -> None:
+        count = len(self._items)
+        self._count_label.SetLabel(f"{count} Item" if count == 1 else f"{count} Items")
+
+        if self._sort_col is None:
+            self._set_sort_button_label("Sort ▾")
+        else:
+            title = self._column_titles[self._sort_col]
+            direction = "DESC" if self._sort_desc else "ASC"
+            self._set_sort_button_label(f"Sort: {title} ({direction}) ▾")
+
+        for col_idx, base_title in enumerate(self._column_titles):
+            if col_idx == self._sort_col:
+                direction = "DESC" if self._sort_desc else "ASC"
+                label = f"{base_title} ({direction})"
             else:
                 label = base_title
             col_item = wx.ListItem()
             col_item.SetMask(wx.LIST_MASK_TEXT)
             col_item.SetText(label)
-            self.item_list.SetColumn(idx, col_item)
+            self.item_list.SetColumn(col_idx, col_item)
 
-    def _get_sorted_items(self, items: list[Item], col: int, desc: bool) -> list[Item]:
-        if col == 2:  # Year (numeric; missing years stay at the bottom)
-            with_year: list[tuple[int, Item]] = []
-            without_year: list[Item] = []
-            for item in items:
-                year_str = extract_year(item.date) if item.date else ""
-                if year_str.isdigit():
-                    with_year.append((int(year_str), item))
-                else:
-                    without_year.append(item)
-            with_year.sort(key=lambda pair: pair[0], reverse=desc)
-            return [item for _year, item in with_year] + without_year
-
-        def text_value(item: Item) -> str:
-            if col == 0:
-                return item.title or ""
-            if col == 1:
-                return format_creators_short(item)
-            if col == 3:
-                return ITEM_TYPE_LABELS.get(item.item_type, item.item_type)
-            if col == 4:
-                return item.publication or item.publisher or item.university or ""
-            return ""
-
-        non_empty: list[tuple[str, Item]] = []
-        empty: list[Item] = []
-        for item in items:
-            folded = fold_for_search(text_value(item).strip())
-            if folded:
-                non_empty.append((folded, item))
-            else:
-                empty.append(item)
-        non_empty.sort(key=lambda pair: pair[0], reverse=desc)
-        return [item for _key, item in non_empty] + empty
+    # --- Selection & actions -----------------------------------------------
 
     def _get_selected_item(self) -> Item | None:
         row = self.item_list.GetFirstSelected()
