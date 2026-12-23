@@ -12,6 +12,10 @@ def main() -> None:
     """Start the application."""
     load_demo_library(repo)
     app = wx.App(False)
+    # The main window always starts in its light theme, so native controls must
+    # not follow a dark system theme. Older wxPython versions lack this call.
+    if hasattr(app, "SetAppearance"):
+        app.SetAppearance(wx.App.Appearance.Light)
     window = MainWindow(repo)
     window.Show()
     app.MainLoop()
