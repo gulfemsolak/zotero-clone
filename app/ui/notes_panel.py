@@ -34,7 +34,7 @@ def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
         return {
             "bg": wx.Colour(24, 27, 29),
             "surface": wx.Colour(33, 37, 40),
-            "surface_alt": wx.Colour(43, 48, 52),
+            "surface_alt": wx.Colour(41, 46, 50),
             "border": wx.Colour(58, 64, 69),
             "divider": wx.Colour(52, 57, 62),
             "text": wx.Colour(238, 240, 239),
@@ -51,7 +51,7 @@ def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
     return {
         "bg": wx.Colour(246, 245, 240),
         "surface": wx.Colour(255, 255, 255),
-        "surface_alt": wx.Colour(243, 242, 237),
+        "surface_alt": wx.Colour(248, 247, 243),
         "border": wx.Colour(226, 224, 216),
         "divider": wx.Colour(236, 234, 228),
         "text": wx.Colour(31, 36, 33),
@@ -69,21 +69,44 @@ def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
 
 def _flatten_collection_tree(
     nodes: list[Any], depth: int = 0
-) -> list[tuple[int, str]]:
-    """Flatten CollectionNodes into (collection_id, indented_label) pairs."""
-    flat: list[tuple[int, str]] = []
+) -> list[tuple[int, str, int]]:
+    """Flatten CollectionNodes into (collection_id, name, depth) tuples."""
+    flat: list[tuple[int, str, int]] = []
     for node in nodes:
         col = node.collection
         if col.id is None:
             continue
-        indent = "    " * depth
-        flat.append((col.id, f"{indent}{col.name}"))
+        flat.append((col.id, col.name, depth))
         flat.extend(_flatten_collection_tree(node.children, depth + 1))
     return flat
 
 
+def _truncate_text(
+    gc: wx.GraphicsContext, text: str, max_width: float
+) -> str:
+    """Ellipsize text neatly so it never overflows custom-painted rows."""
+    if max_width <= 12:
+        return ""
+    tw, _ = gc.GetTextExtent(text)
+    if tw <= max_width:
+        return text
+    ellipsis = "..."
+    ew, _ = gc.GetTextExtent(ellipsis)
+    if ew >= max_width:
+        return ""
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        w, _ = gc.GetTextExtent(text[:mid])
+        if w + ew <= max_width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip() + ellipsis
+
+
 class _ActionChip(wx.Panel):
-    """Modern rounded button with neutral, primary, or danger variants."""
+    """Modern rounded button with neutral, soft, primary, or danger variants."""
 
     def __init__(
         self,
@@ -221,6 +244,94 @@ class _ActionChip(wx.Panel):
             dc.DrawText(self._label, int((w - tw) / 2), int((h - th) / 2))
 
 
+class _RoundedInputFrame(wx.Panel):
+    """Soft rounded border container around a borderless wx.TextCtrl."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        palette: dict[str, wx.Colour],
+        *,
+        multiline: bool = False,
+        style: int = 0,
+        padding: int = 7,
+        radius: int = 8,
+    ) -> None:
+        super().__init__(parent)
+        self._palette = palette
+        self._radius = radius
+        self._focused = False
+        self._active = True
+
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        ctrl_style = wx.BORDER_NONE | style
+        if multiline:
+            ctrl_style |= wx.TE_MULTILINE
+
+        self.ctrl = wx.TextCtrl(self, style=ctrl_style)
+        self._apply_ctrl_colors()
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(self.ctrl, 1, wx.EXPAND | wx.ALL, padding)
+        self.SetSizer(sizer)
+
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.ctrl.Bind(wx.EVT_SET_FOCUS, self._on_focus_in)
+        self.ctrl.Bind(wx.EVT_KILL_FOCUS, self._on_focus_out)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self._apply_ctrl_colors()
+        self.Refresh()
+
+    def set_active_style(self, active: bool) -> None:
+        self._active = active
+        self._apply_ctrl_colors()
+        self.Refresh()
+
+    def _apply_ctrl_colors(self) -> None:
+        p = self._palette
+        fill = p["surface"] if self._active else p["surface_alt"]
+        fg = p["text"] if self._active else p["muted"]
+        self.ctrl.SetBackgroundColour(fill)
+        self.ctrl.SetForegroundColour(fg)
+        self.ctrl.Refresh()
+
+    def _on_focus_in(self, event: wx.FocusEvent) -> None:
+        self._focused = True
+        self.Refresh()
+        event.Skip()
+
+    def _on_focus_out(self, event: wx.FocusEvent) -> None:
+        self._focused = False
+        self.Refresh()
+        event.Skip()
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        p = self._palette
+        w, h = self.GetClientSize()
+
+        dc.SetBackground(wx.Brush(p["surface"]))
+        dc.Clear()
+
+        fill = p["surface"] if self._active else p["surface_alt"]
+        border = p["primary"] if (self._focused and self._active) else p["border"]
+
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is not None:
+            gc.SetPen(wx.Pen(border, 1))
+            gc.SetBrush(wx.Brush(fill))
+            gc.DrawRoundedRectangle(
+                0.5, 0.5, max(1, w - 1), max(1, h - 1), self._radius
+            )
+            del gc
+        else:
+            dc.SetPen(wx.Pen(border, 1))
+            dc.SetBrush(wx.Brush(fill))
+            dc.DrawRoundedRectangle(0, 0, w, h, self._radius)
+
+
 class _SegmentedTabBar(wx.Panel):
     """Sleek pill-style tab bar (Notes | Tags | Collections) avoiding double native tabs."""
 
@@ -298,7 +409,6 @@ class _SegmentedTabBar(wx.Panel):
         if gc is None:
             return
 
-        # Outer segmented track
         gc.SetPen(wx.Pen(p["border"], 1))
         gc.SetBrush(wx.Brush(p["surface_alt"]))
         gc.DrawRoundedRectangle(0.5, 0.5, max(1, w - 1), max(1, h - 1), 8)
@@ -332,6 +442,395 @@ class _SegmentedTabBar(wx.Panel):
             gc.DrawText(label, sx + (seg_w - tw) / 2.0, sy + (sh - th) / 2.0)
 
         del gc
+
+
+class _NoteRow(wx.Panel):
+    """Single rounded note row with emerald selection state."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        index: int,
+        preview: str,
+        selected: bool,
+        palette: dict[str, wx.Colour],
+        on_select: Callable[[int], None],
+    ) -> None:
+        super().__init__(parent)
+        self.index = index
+        self._preview = preview
+        self._selected = selected
+        self._palette = palette
+        self._on_select = on_select
+        self._hovered = False
+
+        self.SetMinSize((-1, self.FromDIP(34)))
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
+
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
+        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
+        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+
+    def set_selected(self, selected: bool) -> None:
+        if self._selected != selected:
+            self._selected = selected
+            self.Refresh()
+
+    def set_preview(self, preview: str) -> None:
+        self._preview = preview
+        self.Refresh()
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.Refresh()
+
+    def _on_enter(self, _event: wx.MouseEvent) -> None:
+        self._hovered = True
+        self.Refresh()
+
+    def _on_leave(self, _event: wx.MouseEvent) -> None:
+        self._hovered = False
+        self.Refresh()
+
+    def _on_click(self, event: wx.MouseEvent) -> None:
+        if self.GetClientRect().Contains(event.GetPosition()):
+            self._on_select(self.index)
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        p = self._palette
+        w, h = self.GetClientSize()
+
+        dc.SetBackground(wx.Brush(p["surface"]))
+        dc.Clear()
+
+        if self._selected:
+            bg = p["primary_soft"]
+            border = p["primary"]
+            fg = p["primary"]
+            font = self.GetFont().Bold()
+        elif self._hovered:
+            bg = p["pill_hover"]
+            border = p["border"]
+            fg = p["text"]
+            font = self.GetFont()
+        else:
+            bg = p["surface_alt"]
+            border = p["divider"]
+            fg = p["text"]
+            font = self.GetFont()
+
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is None:
+            return
+
+        gc.SetPen(wx.Pen(border, 1))
+        gc.SetBrush(wx.Brush(bg))
+        gc.DrawRoundedRectangle(0.5, 0.5, max(1, w - 1), max(1, h - 1), 7)
+
+        # Left emerald accent bar for the selected note
+        if self._selected:
+            gc.SetPen(wx.TRANSPARENT_PEN)
+            gc.SetBrush(wx.Brush(p["primary"]))
+            gc.DrawRoundedRectangle(4.0, 7.0, 3.0, max(4.0, h - 14.0), 1.5)
+
+        text_x = 14.0 if self._selected else 11.0
+        gc.SetFont(font, fg)
+        display = _truncate_text(gc, self._preview, max(12.0, w - text_x - 10.0))
+        _, th = gc.GetTextExtent(display or "A")
+        gc.DrawText(display, text_x, (h - th) / 2.0)
+        del gc
+
+
+class _NoteCardList(wx.ScrolledWindow):
+    """Scrollable list of rounded note cards replacing native wx.ListBox."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        palette: dict[str, wx.Colour],
+        on_select: Callable[[int], None],
+    ) -> None:
+        super().__init__(parent, style=wx.VSCROLL | wx.BORDER_NONE)
+        self._palette = palette
+        self._on_select = on_select
+        self._rows: list[_NoteRow] = []
+        self._selected_index: int = -1
+
+        self.SetBackgroundColour(palette["surface"])
+        self.SetScrollRate(0, 12)
+
+        self._sizer = wx.BoxSizer(wx.VERTICAL)
+        self.SetSizer(self._sizer)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.SetBackgroundColour(palette["surface"])
+        for row in self._rows:
+            row.set_palette(palette)
+        self.Refresh()
+
+    def set_notes(
+        self,
+        previews: list[str],
+        selected_index: int,
+        empty_message: str,
+    ) -> None:
+        self._selected_index = selected_index
+        self.Freeze()
+        try:
+            self._sizer.Clear(delete_windows=True)
+            self._rows = []
+            if not previews:
+                lbl = wx.StaticText(self, label=empty_message)
+                lbl.SetForegroundColour(self._palette["muted"])
+                font = lbl.GetFont()
+                font.SetPointSize(max(8, font.GetPointSize() - 1))
+                lbl.SetFont(font)
+                self._sizer.Add(lbl, 0, wx.ALL, 6)
+            else:
+                for idx, preview in enumerate(previews):
+                    row = _NoteRow(
+                        self,
+                        index=idx,
+                        preview=preview,
+                        selected=(idx == selected_index),
+                        palette=self._palette,
+                        on_select=self._handle_row_click,
+                    )
+                    self._rows.append(row)
+                    self._sizer.Add(row, 0, wx.EXPAND | wx.BOTTOM, 5)
+        finally:
+            self.Thaw()
+        self.FitInside()
+        self.Layout()
+
+    def _handle_row_click(self, index: int) -> None:
+        self.set_selection(index)
+        self._on_select(index)
+
+    def set_selection(self, index: int) -> None:
+        self._selected_index = index
+        for idx, row in enumerate(self._rows):
+            row.set_selected(idx == index)
+
+    def get_selection(self) -> int:
+        return self._selected_index
+
+    def update_preview(self, index: int, preview: str) -> None:
+        if 0 <= index < len(self._rows):
+            self._rows[index].set_preview(preview)
+
+
+class _CollectionRow(wx.Panel):
+    """Single rounded collection toggle row with custom emerald checkbox."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        col_id: int,
+        name: str,
+        depth: int,
+        checked: bool,
+        editable: bool,
+        palette: dict[str, wx.Colour],
+        on_toggle: Callable[[int, bool], None],
+    ) -> None:
+        super().__init__(parent)
+        self.col_id = col_id
+        self._name = name
+        self._depth = depth
+        self._checked = checked
+        self._editable = editable
+        self._palette = palette
+        self._on_toggle = on_toggle
+        self._hovered = False
+
+        self.SetMinSize((-1, self.FromDIP(32)))
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetCursor(
+            wx.Cursor(wx.CURSOR_HAND if editable else wx.CURSOR_ARROW)
+        )
+
+        self.Bind(wx.EVT_PAINT, self._on_paint)
+        self.Bind(wx.EVT_ENTER_WINDOW, self._on_enter)
+        self.Bind(wx.EVT_LEAVE_WINDOW, self._on_leave)
+        self.Bind(wx.EVT_LEFT_UP, self._on_click)
+
+    def is_checked(self) -> bool:
+        return self._checked
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.Refresh()
+
+    def _on_enter(self, _event: wx.MouseEvent) -> None:
+        if self._editable:
+            self._hovered = True
+            self.Refresh()
+
+    def _on_leave(self, _event: wx.MouseEvent) -> None:
+        self._hovered = False
+        self.Refresh()
+
+    def _on_click(self, event: wx.MouseEvent) -> None:
+        if not self._editable:
+            return
+        if self.GetClientRect().Contains(event.GetPosition()):
+            self._checked = not self._checked
+            self.Refresh()
+            self._on_toggle(self.col_id, self._checked)
+
+    def _on_paint(self, _event: wx.PaintEvent) -> None:
+        dc = wx.AutoBufferedPaintDC(self)
+        p = self._palette
+        w, h = self.GetClientSize()
+
+        dc.SetBackground(wx.Brush(p["surface"]))
+        dc.Clear()
+
+        gc = wx.GraphicsContext.Create(dc)
+        if gc is None:
+            return
+
+        # Soft rounded row backdrop on checked or hover
+        if self._checked:
+            gc.SetPen(wx.Pen(p["primary_soft"], 1))
+            gc.SetBrush(wx.Brush(p["primary_soft"]))
+            gc.DrawRoundedRectangle(0.5, 1.0, max(1, w - 1), max(1, h - 2), 7)
+        elif self._hovered and self._editable:
+            gc.SetPen(wx.TRANSPARENT_PEN)
+            gc.SetBrush(wx.Brush(p["surface_alt"]))
+            gc.DrawRoundedRectangle(0.5, 1.0, max(1, w - 1), max(1, h - 2), 7)
+
+        indent_x = 10.0 + self._depth * 18.0
+        box_size = 15.0
+        box_y = (h - box_size) / 2.0
+
+        # Subtle hierarchy branch indicator for nested subcollections
+        if self._depth > 0:
+            branch_x = indent_x - 10.0
+            gc.SetPen(wx.Pen(p["border"], 1))
+            gc.StrokeLine(branch_x, 4.0, branch_x, h / 2.0)
+            gc.StrokeLine(branch_x, h / 2.0, indent_x - 3.0, h / 2.0)
+
+        # Custom rounded checkbox
+        if self._checked:
+            cb_fill = p["primary"] if self._editable else p["muted"]
+            gc.SetPen(wx.Pen(cb_fill, 1))
+            gc.SetBrush(wx.Brush(cb_fill))
+            gc.DrawRoundedRectangle(indent_x, box_y, box_size, box_size, 4.0)
+
+            # Crisp white checkmark
+            gc.SetPen(wx.Pen(p["primary_text"], 2))
+            gc.StrokeLine(
+                indent_x + 3.5,
+                box_y + 7.8,
+                indent_x + 6.4,
+                box_y + 10.7,
+            )
+            gc.StrokeLine(
+                indent_x + 6.4,
+                box_y + 10.7,
+                indent_x + 11.6,
+                box_y + 4.8,
+            )
+        else:
+            cb_border = p["primary"] if (self._hovered and self._editable) else p["pill_border"]
+            gc.SetPen(wx.Pen(cb_border, 1))
+            gc.SetBrush(wx.Brush(p["surface"]))
+            gc.DrawRoundedRectangle(indent_x, box_y, box_size, box_size, 4.0)
+
+        # Label text
+        text_x = indent_x + box_size + 9.0
+        if not self._editable:
+            fg = p["muted"]
+            font = self.GetFont()
+        elif self._checked:
+            fg = p["primary"]
+            font = self.GetFont().Bold()
+        else:
+            fg = p["text"]
+            font = self.GetFont()
+
+        gc.SetFont(font, fg)
+        display = _truncate_text(gc, self._name, max(12.0, w - text_x - 10.0))
+        _, th = gc.GetTextExtent(display or "A")
+        gc.DrawText(display, text_x, (h - th) / 2.0)
+        del gc
+
+
+class _CollectionChecklist(wx.ScrolledWindow):
+    """Scrollable list of modern rounded collection rows."""
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        palette: dict[str, wx.Colour],
+        on_changed: Callable[[list[int]], None],
+    ) -> None:
+        super().__init__(parent, style=wx.VSCROLL | wx.BORDER_NONE)
+        self._palette = palette
+        self._on_changed = on_changed
+        self._rows: list[_CollectionRow] = []
+
+        self.SetBackgroundColour(palette["surface"])
+        self.SetScrollRate(0, 12)
+
+        self._sizer = wx.BoxSizer(wx.VERTICAL)
+        self.SetSizer(self._sizer)
+
+    def set_palette(self, palette: dict[str, wx.Colour]) -> None:
+        self._palette = palette
+        self.SetBackgroundColour(palette["surface"])
+        for row in self._rows:
+            row.set_palette(palette)
+        self.Refresh()
+
+    def set_collections(
+        self,
+        entries: list[tuple[int, str, int]],
+        member_ids: set[int],
+        editable: bool,
+        empty_message: str,
+    ) -> None:
+        self.Freeze()
+        try:
+            self._sizer.Clear(delete_windows=True)
+            self._rows = []
+            if not entries:
+                lbl = wx.StaticText(self, label=empty_message)
+                lbl.SetForegroundColour(self._palette["muted"])
+                font = lbl.GetFont()
+                font.SetPointSize(max(8, font.GetPointSize() - 1))
+                lbl.SetFont(font)
+                self._sizer.Add(lbl, 0, wx.ALL, 6)
+            else:
+                for col_id, name, depth in entries:
+                    row = _CollectionRow(
+                        self,
+                        col_id=col_id,
+                        name=name,
+                        depth=depth,
+                        checked=(col_id in member_ids),
+                        editable=editable,
+                        palette=self._palette,
+                        on_toggle=self._handle_toggle,
+                    )
+                    self._rows.append(row)
+                    self._sizer.Add(row, 0, wx.EXPAND | wx.BOTTOM, 3)
+        finally:
+            self.Thaw()
+        self.FitInside()
+        self.Layout()
+
+    def get_checked_ids(self) -> list[int]:
+        return [row.col_id for row in self._rows if row.is_checked()]
+
+    def _handle_toggle(self, _col_id: int, _checked: bool) -> None:
+        self._on_changed(self.get_checked_ids())
 
 
 class _RemovableTagPill(wx.Panel):
@@ -489,7 +988,7 @@ class _ItemTagCloud(wx.ScrolledWindow):
         w = self.GetClientSize().width
         if w <= 20:
             return
-        self._wrap.InformFirstDirection(wx.HORIZONTAL, max(40, w - 12), -1)
+        self._wrap.InformFirstDirection(wx.HORIZONTAL, max(40, w - 18), -1)
         self.FitInside()
         self.Layout()
 
@@ -549,7 +1048,8 @@ class NotesPanel(wx.Panel):
         self._notes: list[Note] = []
         self._active_note_index: int = -1
         self._note_dirty: bool = False
-        self._collection_entries: list[tuple[int, str]] = []
+        self._collection_entries: list[tuple[int, str, int]] = []
+        self._member_collection_ids: set[int] = set()
         self._loading_collections: bool = False
 
         self.SetBackgroundColour(self._palette["bg"])
@@ -598,20 +1098,26 @@ class NotesPanel(wx.Panel):
         header.Add(self.btn_del_note, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 6)
         sizer.Add(header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
-        self.note_list = wx.ListBox(card, style=wx.LB_SINGLE | wx.BORDER_SIMPLE)
-        self.note_list.SetBackgroundColour(p["surface_alt"])
-        self.note_list.SetForegroundColour(p["text"])
-        sizer.Add(self.note_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
+        self.note_list = _NoteCardList(card, p, on_select=self._on_note_selected)
+        sizer.Add(self.note_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 10)
 
-        self.note_editor = wx.TextCtrl(
-            card, style=wx.TE_MULTILINE | wx.BORDER_SIMPLE
+        self._notes_divider = wx.Panel(card, size=(-1, 1))
+        self._notes_divider.SetBackgroundColour(p["divider"])
+        sizer.Add(
+            self._notes_divider, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8
         )
-        self.note_editor.SetBackgroundColour(p["surface"])
-        self.note_editor.SetForegroundColour(p["text"])
-        sizer.Add(self.note_editor, 2, wx.EXPAND | wx.ALL, 12)
+
+        self._note_editor_frame = _RoundedInputFrame(
+            card, p, multiline=True, padding=8, radius=8
+        )
+        self.note_editor = self._note_editor_frame.ctrl
+        sizer.Add(self._note_editor_frame, 2, wx.EXPAND | wx.ALL, 12)
 
         footer = wx.BoxSizer(wx.HORIZONTAL)
         self.note_status = wx.StaticText(card, label="")
+        status_font = self.note_status.GetFont()
+        status_font.SetPointSize(max(8, status_font.GetPointSize() - 1))
+        self.note_status.SetFont(status_font)
         self.note_status.SetForegroundColour(p["muted"])
         self.btn_save_note = _ActionChip(card, "Save Note", p, variant="primary")
 
@@ -622,7 +1128,6 @@ class NotesPanel(wx.Panel):
         card.SetSizer(sizer)
         self.book.AddPage(card, "Notes")
 
-        self.note_list.Bind(wx.EVT_LISTBOX, self._on_note_selected)
         self.note_editor.Bind(wx.EVT_TEXT, self._on_note_text_changed)
         self.btn_add_note.Bind(wx.EVT_BUTTON, self._on_add_note)
         self.btn_save_note.Bind(wx.EVT_BUTTON, self._on_save_note)
@@ -655,17 +1160,19 @@ class NotesPanel(wx.Panel):
         )
         sizer.Add(self.item_tag_cloud, 1, wx.EXPAND | wx.ALL, 10)
 
-        divider = wx.Panel(card, size=(-1, 1))
-        divider.SetBackgroundColour(p["divider"])
-        self._tags_divider = divider
-        sizer.Add(divider, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
+        self._tags_divider = wx.Panel(card, size=(-1, 1))
+        self._tags_divider.SetBackgroundColour(p["divider"])
+        sizer.Add(self._tags_divider, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 12)
 
         controls = wx.BoxSizer(wx.HORIZONTAL)
-        self.tag_input = wx.TextCtrl(card, style=wx.TE_PROCESS_ENTER)
+        self._tag_input_frame = _RoundedInputFrame(
+            card, p, multiline=False, style=wx.TE_PROCESS_ENTER, padding=5, radius=7
+        )
+        self.tag_input = self._tag_input_frame.ctrl
         self.tag_input.SetHint("+ Add tag...")
-        self.btn_add_tag = _ActionChip(card, "+ Add", p, variant="primary")
+        self.btn_add_tag = _ActionChip(card, "+ Add", p, variant="primary", pad_y=5)
 
-        controls.Add(self.tag_input, 1, wx.EXPAND)
+        controls.Add(self._tag_input_frame, 1, wx.EXPAND)
         controls.Add(self.btn_add_tag, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 6)
         sizer.Add(controls, 0, wx.EXPAND | wx.ALL, 12)
 
@@ -689,7 +1196,7 @@ class NotesPanel(wx.Panel):
         sizer.Add(self._cols_title, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
 
         self._cols_hint = wx.StaticText(
-            card, label="Check collections containing this item:"
+            card, label="Select collections containing this item:"
         )
         hint_font = self._cols_hint.GetFont()
         hint_font.SetPointSize(max(8, hint_font.GetPointSize() - 1))
@@ -697,19 +1204,19 @@ class NotesPanel(wx.Panel):
         self._cols_hint.SetForegroundColour(p["muted"])
         sizer.Add(self._cols_hint, 0, wx.LEFT | wx.RIGHT | wx.TOP, 4)
 
-        self.collections_checklist = wx.CheckListBox(
-            card, choices=[], style=wx.BORDER_SIMPLE
+        self._cols_divider = wx.Panel(card, size=(-1, 1))
+        self._cols_divider.SetBackgroundColour(p["divider"])
+        sizer.Add(
+            self._cols_divider, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 10
         )
-        self.collections_checklist.SetBackgroundColour(p["surface"])
-        self.collections_checklist.SetForegroundColour(p["text"])
-        sizer.Add(self.collections_checklist, 1, wx.EXPAND | wx.ALL, 12)
+
+        self.collections_list = _CollectionChecklist(
+            card, p, on_changed=self._on_collections_changed
+        )
+        sizer.Add(self.collections_list, 1, wx.EXPAND | wx.ALL, 10)
 
         card.SetSizer(sizer)
         self.book.AddPage(card, "Collections")
-
-        self.collections_checklist.Bind(
-            wx.EVT_CHECKLISTBOX, self._on_collection_toggled
-        )
         return card
 
     def select_tab(self, index: int) -> None:
@@ -737,6 +1244,8 @@ class NotesPanel(wx.Panel):
             lbl.SetForegroundColour(p["text"])
         for muted in (self.note_status, self._tags_hint, self._cols_hint):
             muted.SetForegroundColour(p["muted"])
+        for div in (self._notes_divider, self._tags_divider, self._cols_divider):
+            div.SetBackgroundColour(p["divider"])
         for btn in (
             self.btn_add_note,
             self.btn_del_note,
@@ -745,14 +1254,11 @@ class NotesPanel(wx.Panel):
         ):
             btn.set_palette(p)
 
-        self._tags_divider.SetBackgroundColour(p["divider"])
-        self.note_list.SetBackgroundColour(p["surface_alt"])
-        self.note_list.SetForegroundColour(p["text"])
-        self.note_editor.SetBackgroundColour(p["surface"])
-        self.note_editor.SetForegroundColour(p["text"])
-        self.collections_checklist.SetBackgroundColour(p["surface"])
-        self.collections_checklist.SetForegroundColour(p["text"])
+        self._note_editor_frame.set_palette(p)
+        self._tag_input_frame.set_palette(p)
+        self.note_list.set_palette(p)
         self.item_tag_cloud.set_palette(p)
+        self.collections_list.set_palette(p)
         self._render_item_tags()
         self.Refresh()
 
@@ -773,39 +1279,35 @@ class NotesPanel(wx.Panel):
             if item is not None and item.id is not None
             else None
         )
-        self._current_item = fetched if fetched is not None else (item if in_trash else None)
+        self._current_item = (
+            fetched if fetched is not None else (item if in_trash else None)
+        )
         has_item = self._current_item is not None
         self._read_only = has_item and (read_only or in_trash)
         editable = has_item and not self._read_only
 
-        self.note_list.Enable(has_item)
-
-        for widget in (
-            self.btn_add_note,
-            self.tag_input,
-            self.btn_add_tag,
-            self.collections_checklist,
-        ):
-            widget.Enable(editable)
+        self.btn_add_note.Enable(editable)
+        self.btn_add_tag.Enable(editable)
+        self.tag_input.SetEditable(editable)
+        self._tag_input_frame.set_active_style(editable)
+        if not editable:
+            self.tag_input.ChangeValue("")
 
         if not has_item or self._current_item is None or self._current_item.id is None:
             self._notes = []
             self._active_note_index = -1
             self._note_dirty = False
-            self.note_list.Set([])
+            self._member_collection_ids = set()
+            self.note_list.set_notes([], -1, "Select an item to view its notes.")
             self.note_editor.ChangeValue("")
             self.note_editor.SetEditable(False)
-            self.note_editor.Enable(False)
-            self.note_status.SetLabel("Select an item to view notes.")
+            self.note_editor.SetHint("Select an item to view or edit notes...")
+            self._note_editor_frame.set_active_style(False)
+            self.note_status.SetLabel("")
             self.btn_save_note.Enable(False)
             self.btn_del_note.Enable(False)
             self._render_item_tags()
-            self._loading_collections = True
-            try:
-                self._collection_entries = []
-                self.collections_checklist.Set([])
-            finally:
-                self._loading_collections = False
+            self.refresh_collections()
             self._update_tab_badges()
             return
 
@@ -822,9 +1324,12 @@ class NotesPanel(wx.Panel):
             return
         n_notes = len(self._notes)
         n_tags = len(self._current_item.tags)
+        n_cols = len(self._member_collection_ids)
         self._tab_bar.set_badge(0, f"Notes ({n_notes})" if n_notes else "Notes")
         self._tab_bar.set_badge(1, f"Tags ({n_tags})" if n_tags else "Tags")
-        self._tab_bar.set_badge(2, "Collections")
+        self._tab_bar.set_badge(
+            2, f"Collections ({n_cols})" if n_cols else "Collections"
+        )
 
     def _render_item_tags(self) -> None:
         if self._current_item is None:
@@ -836,7 +1341,9 @@ class NotesPanel(wx.Panel):
             if self._read_only
             else "No tags yet. Type below and press Enter."
         )
-        self.item_tag_cloud.set_tags(list(self._current_item.tags), editable, empty_msg)
+        self.item_tag_cloud.set_tags(
+            list(self._current_item.tags), editable, empty_msg
+        )
 
     def refresh_collections(self) -> None:
         """Reload collection checklist to reflect newly added/renamed collections."""
@@ -844,55 +1351,66 @@ class NotesPanel(wx.Panel):
         try:
             tree = build_collection_tree(self.repo.list_collections())
             self._collection_entries = _flatten_collection_tree(tree)
-            labels = [label for _, label in self._collection_entries]
-            self.collections_checklist.Set(labels)
 
             if self._current_item is None or self._current_item.id is None:
+                self._member_collection_ids = set()
+                self.collections_list.set_collections(
+                    [], set(), False, "Select an item to assign collections."
+                )
                 return
 
-            member_ids = set(get_item_collection_ids(self.repo, self._current_item.id))
-            for idx, (col_id, _) in enumerate(self._collection_entries):
-                self.collections_checklist.Check(idx, col_id in member_ids)
+            self._member_collection_ids = set(
+                get_item_collection_ids(self.repo, self._current_item.id)
+            )
+            self.collections_list.set_collections(
+                self._collection_entries,
+                self._member_collection_ids,
+                editable=not self._read_only,
+                empty_message="No collections created yet.",
+            )
         finally:
             self._loading_collections = False
+        self._update_tab_badges()
 
     def _note_preview(self, content: str) -> str:
         first_line = content.splitlines()[0].strip() if content.strip() else ""
         if not first_line:
             return "(Empty note)"
-        return first_line[:45] + ("..." if len(first_line) > 45 else "")
+        return first_line[:60] + ("..." if len(first_line) > 60 else "")
 
     def _reload_notes(self, select_index: int = 0) -> None:
         if self._current_item is None or self._current_item.id is None:
             return
         self._notes = self.repo.list_notes(self._current_item.id)
         previews = [self._note_preview(n.content) for n in self._notes]
-        self.note_list.Set(previews)
 
         if self._notes:
             idx = max(0, min(select_index, len(self._notes) - 1))
-            self.note_list.SetSelection(idx)
             self._active_note_index = idx
+            self.note_list.set_notes(previews, idx, "")
             self.note_editor.ChangeValue(self._notes[idx].content)
-            self.note_editor.Enable(True)
             self.note_editor.SetEditable(not self._read_only)
+            self.note_editor.SetHint("Write your note here...")
+            self._note_editor_frame.set_active_style(not self._read_only)
             self.btn_save_note.Enable(not self._read_only)
             self.btn_del_note.Enable(not self._read_only)
         else:
             self._active_note_index = -1
+            empty_msg = (
+                "No notes on this item."
+                if self._read_only
+                else "No notes yet. Click '+ Note' to add one."
+            )
+            self.note_list.set_notes([], -1, empty_msg)
             self.note_editor.ChangeValue("")
             self.note_editor.SetEditable(False)
-            self.note_editor.Enable(False)
+            self.note_editor.SetHint(empty_msg)
+            self._note_editor_frame.set_active_style(False)
             self.btn_save_note.Enable(False)
             self.btn_del_note.Enable(False)
 
         self._note_dirty = False
-        if self._read_only:
-            self.note_status.SetLabel("Read-only (Trash)")
-        elif not self._notes:
-            self.note_status.SetLabel("No notes yet. Click '+ Note' to add one.")
-        else:
-            self.note_status.SetLabel("")
+        self.note_status.SetLabel("Read-only (Trash)" if self._read_only else "")
         self._update_tab_badges()
 
     def _save_active_note(self, reload_list: bool = True) -> None:
@@ -906,19 +1424,18 @@ class NotesPanel(wx.Panel):
         self.repo.update_note(note)
         self._note_dirty = False
         self.note_status.SetLabel("Saved")
-        if reload_list and 0 <= idx < self.note_list.GetCount():
-            self.note_list.SetString(idx, self._note_preview(note.content))
+        if reload_list:
+            self.note_list.update_preview(idx, self._note_preview(note.content))
 
-    def _on_note_selected(self, _event: wx.Event) -> None:
-        new_idx = self.note_list.GetSelection()
+    def _on_note_selected(self, new_idx: int) -> None:
         if new_idx == self._active_note_index:
             return
         self._save_active_note(reload_list=True)
         if 0 <= new_idx < len(self._notes):
             self._active_note_index = new_idx
             self.note_editor.ChangeValue(self._notes[new_idx].content)
-            self.note_editor.Enable(True)
             self.note_editor.SetEditable(not self._read_only)
+            self._note_editor_frame.set_active_style(not self._read_only)
             self.btn_save_note.Enable(not self._read_only)
             self.btn_del_note.Enable(not self._read_only)
             self._note_dirty = False
@@ -954,7 +1471,7 @@ class NotesPanel(wx.Panel):
     def _on_delete_note(self, _event: wx.Event) -> None:
         if self._read_only:
             return
-        idx = self.note_list.GetSelection()
+        idx = self.note_list.get_selection()
         if not (0 <= idx < len(self._notes)):
             return
         note = self._notes[idx]
@@ -992,7 +1509,7 @@ class NotesPanel(wx.Panel):
         if self.on_tags_changed is not None:
             self.on_tags_changed()
 
-    def _on_collection_toggled(self, _event: wx.CommandEvent) -> None:
+    def _on_collections_changed(self, selected_ids: list[int]) -> None:
         if self._read_only:
             return
         if (
@@ -1001,12 +1518,9 @@ class NotesPanel(wx.Panel):
             or self._current_item.id is None
         ):
             return
-        selected_ids = [
-            self._collection_entries[idx][0]
-            for idx in self.collections_checklist.GetCheckedItems()
-            if 0 <= idx < len(self._collection_entries)
-        ]
-        set_item_collections(self.repo, self._current_item.id, selected_ids)
+        updated = set_item_collections(self.repo, self._current_item.id, selected_ids)
+        self._member_collection_ids = set(updated)
+        self._update_tab_badges()
         if self.on_collections_changed is not None:
             self.on_collections_changed()
 
@@ -1018,7 +1532,9 @@ if __name__ == "__main__":
     demo_items = demo_repo.list_items()
 
     app = wx.App()
-    frame = wx.Frame(None, title="Task 3 Preview - Notes, Tags & Collections", size=(400, 620))
+    frame = wx.Frame(
+        None, title="Task 3 Preview - Notes, Tags & Collections", size=(400, 620)
+    )
     outer = wx.Panel(frame)
     sizer = wx.BoxSizer(wx.VERTICAL)
 
