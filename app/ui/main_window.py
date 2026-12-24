@@ -9,9 +9,10 @@ import unicodedata
 import wx
 
 from app.models import ITEM_TYPES, Item
-from app.services import bibliography, bibtex
+from app.services import bibtex
 from app.services.bibliography import format_bibliography
 from app.services.duplicates import extract_year
+from app.ui.cite_panel import CitePanel
 from app.ui.collection_tree import (
     TYPE_CHOICES,
     CollectionSidebarPanel,
@@ -19,7 +20,6 @@ from app.ui.collection_tree import (
 )
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
 from app.ui.notes_panel import NotesPanel
-from app.ui.cite_panel import CitePanel
 from app.ui.task5 import (
     PdfDropTarget,
     add_item_by_identifier,
@@ -192,7 +192,7 @@ def _draw_toolbar_icon(
 def _make_list_icon(
     kind: str, mode: str, palette: dict[str, wx.Colour], size: int = 16
 ) -> wx.Bitmap:
-    """Create crisp 16x16 icons for item types, colored type tags, and PDF file column."""
+    """Create crisp 16x16 icons for item types, colored type tags, and File column."""
     bmp = wx.Bitmap.FromRGBA(size, size, 0, 0, 0, 0)
     dc = wx.MemoryDC(bmp)
     try:
@@ -209,6 +209,15 @@ def _make_list_icon(
             gc.StrokeLine(4.5, 5.5, size - 4.5, 5.5)
             gc.StrokeLine(4.5, 8.2, size - 4.5, 8.2)
             gc.StrokeLine(4.5, 10.9, size - 6.5, 10.9)
+
+        elif kind == "add_pdf":
+            gc.SetPen(wx.Pen(palette["pill_border"], 1))
+            gc.SetBrush(wx.Brush(palette["surface_alt"]))
+            gc.DrawRoundedRectangle(1.5, 1.5, size - 3.0, size - 3.0, 4.0)
+            gc.SetPen(wx.Pen(palette["muted"], 1))
+            mid = size / 2.0
+            gc.StrokeLine(mid, 4.8, mid, size - 4.8)
+            gc.StrokeLine(4.8, mid, size - 4.8, mid)
 
         elif kind.startswith("tag_"):
             item_type = kind[4:]
@@ -451,7 +460,7 @@ class _ActionChip(wx.Panel):
 
 
 class _RightTabBar(wx.Panel):
-    """Single-row 4-tab pill bar (Info | Notes | Tags | Collections)."""
+    """Single-row 5-tab pill bar (Info | Notes | Tags | Collections | Cite)."""
 
     def __init__(
         self,
@@ -614,6 +623,7 @@ class MainWindow(wx.Frame):
         self._type_icons: dict[str, int] = {}
         self._type_tag_icons: dict[str, int] = {}
         self._icon_pdf: int = -1
+        self._icon_add_pdf: int = -1
 
         self.SetBackgroundColour(self._palette["bg"])
         self._build_menu_bar()
@@ -672,6 +682,9 @@ class MainWindow(wx.Frame):
         self._restore_mi = edit_menu.Append(wx.ID_ANY, "&Restore from Trash")
         self.Bind(wx.EVT_MENU, self._on_restore_selected, self._restore_mi)
 
+        self._perm_delete_mi = edit_menu.Append( wx.ID_ANY, "Delete &Permanently...\tShift+Del")
+        self.Bind(wx.EVT_MENU, self._on_permanent_delete_selected, self._perm_delete_mi)
+
         empty_trash_mi = edit_menu.Append(wx.ID_ANY, "&Empty Trash...")
         self.Bind(wx.EVT_MENU, self._on_empty_trash, empty_trash_mi)
 
@@ -680,7 +693,7 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_MENU, self._on_show_duplicates, dups_mi)
         menubar.Append(edit_menu, "&Edit")
 
-        # Tools menu
+       # Tools menu
         tools_menu = wx.Menu()
         self._open_pdf_mi = tools_menu.Append(wx.ID_ANY, "&Open PDF\tCtrl+O")
         self.Bind(wx.EVT_MENU, self._on_open_pdf, self._open_pdf_mi)
@@ -688,12 +701,6 @@ class MainWindow(wx.Frame):
         self._add_pdf_mi = tools_menu.Append(wx.ID_ANY, "A&dd PDF...")
         self.Bind(wx.EVT_MENU, self._on_add_pdf, self._add_pdf_mi)
 
-        tools_menu.AppendSeparator()
-        self._apa_mi = tools_menu.Append(wx.ID_ANY, "Copy Citation (&APA)")
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("apa"), self._apa_mi)
-
-        self._ieee_mi = tools_menu.Append(wx.ID_ANY, "Copy Citation (&IEEE)")
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_citation("ieee"), self._ieee_mi)
         tools_menu.AppendSeparator()
         bib_menu = wx.Menu()
         bib_apa_mi = bib_menu.Append(wx.ID_ANY, "&APA")
@@ -704,7 +711,6 @@ class MainWindow(wx.Frame):
             bib_menu, "Create &Bibliography from Selection"
         )
         menubar.Append(tools_menu, "&Tools")
-
         self.SetMenuBar(menubar)
 
     def _build_layout(self) -> None:
@@ -782,32 +788,21 @@ class MainWindow(wx.Frame):
         )
         self._dup_btn.SetToolTip("Find and merge duplicate items")
 
-        self._bib_btn = _ActionChip(
-            self._top_bar,
-            "Bibliography ▾",
-            p,
-            variant="neutral",
-            icon="cite",
-            pad_x=12,
-            pad_y=6,
-            min_height=32,
-        )
-        self._bib_btn.SetToolTip("Create APA or IEEE bibliography from selection")
+       
 
         self._top_bar_buttons = [
             self._new_item_btn,
             self._doi_btn,
             self._import_pdf_btn,
             self._dup_btn,
-            self._bib_btn,
         ]
 
         bar_sizer.Add(self._new_item_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
         bar_sizer.Add(self._doi_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
         bar_sizer.Add(self._import_pdf_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
         bar_sizer.Add(self._bar_sep, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
-        bar_sizer.Add(self._dup_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
-        bar_sizer.Add(self._bib_btn, 0, wx.ALIGN_CENTER_VERTICAL)
+        bar_sizer.Add(self._dup_btn, 0, wx.ALIGN_CENTER_VERTICAL)
+      
 
         bar_sizer.AddStretchSpacer(1)
 
@@ -853,12 +848,11 @@ class MainWindow(wx.Frame):
         self._doi_btn.Bind(wx.EVT_BUTTON, self._on_add_by_identifier)
         self._import_pdf_btn.Bind(wx.EVT_BUTTON, self._on_import_pdfs)
         self._dup_btn.Bind(wx.EVT_BUTTON, self._on_show_duplicates)
-        self._bib_btn.Bind(wx.EVT_BUTTON, self._on_bibliography_menu)
         self._top_type_btn.Bind(wx.EVT_BUTTON, self._on_top_type_menu)
 
     def _focus_top_search(self) -> None:
-     self._top_search.SetFocus()
-     self._top_search.SelectAll()
+        self._top_search.SetFocus()
+        self._top_search.SelectAll()
 
     def _on_top_search_changed(self, query: str) -> None:
         self.sidebar.set_external_search(query)
@@ -896,6 +890,9 @@ class MainWindow(wx.Frame):
             )
         self._icon_pdf = img_list.Add(
             _make_list_icon("pdf", self._theme_mode, self._palette)
+        )
+        self._icon_add_pdf = img_list.Add(
+            _make_list_icon("add_pdf", self._theme_mode, self._palette)
         )
         self.item_list.AssignImageList(img_list, wx.IMAGE_LIST_SMALL)
 
@@ -964,12 +961,12 @@ class MainWindow(wx.Frame):
         self.item_list.SetBackgroundColour(p["surface"])
         self.item_list.SetForegroundColour(p["text"])
         self._setup_list_icons()
-        self.item_list.InsertColumn(0, "Title", width=185)
+        self.item_list.InsertColumn(0, "Title", width=200)
         self.item_list.InsertColumn(1, "Creator", width=115)
-        self.item_list.InsertColumn(2, "Year", width=72)
-        self.item_list.InsertColumn(3, "Type", width=122)
-        self.item_list.InsertColumn(4, "Publication", width=90)
-        self.item_list.InsertColumn(5, "File", width=74)
+        self.item_list.InsertColumn(2, "Year", width=68)
+        self.item_list.InsertColumn(3, "Type", width=120)
+        self.item_list.InsertColumn(4, "Publication", width=105)
+        self.item_list.InsertColumn(5, "File", width=64)
 
         self.item_list.Bind(wx.EVT_LIST_ITEM_SELECTED, self._on_item_selected)
         self.item_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._on_item_deselected)
@@ -991,7 +988,7 @@ class MainWindow(wx.Frame):
         center_outer.Add(self._center_card, 1, wx.EXPAND | wx.TOP | wx.BOTTOM, 8)
         self._center_panel.SetSizer(center_outer)
 
-        # Right pane (Single-row 4-tab bar: Info | Notes | Tags | Collections)
+        # Right pane (Single-row 5-tab bar: Info | Notes | Tags | Collections | Cite)
         self._right_panel = wx.Panel(self._inner_splitter)
         self._right_panel.SetBackgroundColour(p["bg"])
         right_sizer = wx.BoxSizer(wx.VERTICAL)
@@ -1016,6 +1013,7 @@ class MainWindow(wx.Frame):
             on_open_pdf=lambda: self._on_open_pdf(None),
             on_delete=lambda: self._on_delete_selected(None),
             on_restore=lambda: self._on_restore_selected(None),
+            on_permanent_delete=lambda: self._on_permanent_delete_selected(None),
             on_add_pdf=lambda: self._on_add_pdf(None),
         )
         self.notes_panel = NotesPanel(
@@ -1243,8 +1241,12 @@ class MainWindow(wx.Frame):
                     self.item_list.SetItem(row, 5, "PDF")
                     if self._icon_pdf != -1:
                         self.item_list.SetItemColumnImage(row, 5, self._icon_pdf)
+                elif not self._in_trash:
+                    self.item_list.SetItem(row, 5, "")
+                    if self._icon_add_pdf != -1:
+                        self.item_list.SetItemColumnImage(row, 5, self._icon_add_pdf)
                 else:
-                    self.item_list.SetItem(row, 5, "—" if self._in_trash else "Add PDF")
+                    self.item_list.SetItem(row, 5, "—")
 
                 if item.id is not None:
                     self.item_list.SetItemData(row, item.id)
@@ -1463,7 +1465,7 @@ class MainWindow(wx.Frame):
             self.item_form.set_item(None)
             if count > 1:
                 self.item_form.set_empty_message(
-                    f"{count} items selected. Use Cite tab, Bibliography, or right-click."
+                    f"{count} items selected. Use Cite tab, Tools menu, or right-click."
                 )
             self.notes_panel.set_item(None)
             self.cite_panel.set_items(
@@ -1488,17 +1490,14 @@ class MainWindow(wx.Frame):
         can_open = single_selection and not in_trash
         selected = self._get_selected_item() if can_open else None
         can_add_pdf = selected is not None and selected.id not in self._pdf_item_ids
-        can_single_cite = single_selection and not in_trash
         can_bib = has_selection and not in_trash
 
         self._delete_mi.Enable(can_delete)
         self._restore_mi.Enable(can_restore)
+        self._perm_delete_mi.Enable(can_restore)
         self._open_pdf_mi.Enable(can_open)
         self._add_pdf_mi.Enable(can_add_pdf)
-        self._apa_mi.Enable(can_single_cite)
-        self._ieee_mi.Enable(can_single_cite)
         self._bib_sub_mi.Enable(can_bib)
-        self._bib_btn.Enable(can_bib)
 
     def _on_item_saved(self, item_id: int) -> None:
         self.refresh(select_item_id=item_id)
@@ -1552,6 +1551,32 @@ class MainWindow(wx.Frame):
         self._selected_item_id = None
         self.refresh()
 
+    def _on_permanent_delete_selected(self, _event: wx.CommandEvent | None) -> None:
+        if not self._in_trash:
+            return
+        items = self._get_selected_items()
+        if not items:
+            return
+        count = len(items)
+        msg = (
+            f'Permanently delete "{items[0].title or "(Untitled)"}"? This cannot be undone.'
+            if count == 1
+            else f"Permanently delete {count} selected items? This cannot be undone."
+        )
+        answer = wx.MessageBox(
+            msg,
+            "Delete Permanently",
+            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+            self,
+        )
+        if answer != wx.YES:
+            return
+        for item in items:
+            if item.id is not None:
+                self.repo.permanently_delete_item(item.id)
+        self._selected_item_id = None
+        self.refresh()
+    
     def _on_empty_trash(self, _event: wx.CommandEvent) -> None:
         if not self.repo.list_trash():
             return
@@ -1571,13 +1596,26 @@ class MainWindow(wx.Frame):
         menu = wx.Menu()
         if self._in_trash:
             if count > 0:
-                label = (
+                restore_label = (
                     "Restore from Trash"
                     if count == 1
                     else f"Restore {count} Items from Trash"
                 )
-                mi_restore = menu.Append(wx.ID_ANY, label)
+                mi_restore = menu.Append(wx.ID_ANY, restore_label)
                 menu.Bind(wx.EVT_MENU, self._on_restore_selected, id=mi_restore.GetId())
+
+                perm_label = (
+                 "Delete Permanently..."
+                 if count == 1
+                 else f"Delete {count} Items Permanently..."
+                )
+                mi_perm = menu.Append(wx.ID_ANY, perm_label)
+                menu.Bind(
+                     wx.EVT_MENU,
+                     self._on_permanent_delete_selected,
+                     id=mi_perm.GetId(),
+                )
+                menu.AppendSeparator()
             mi_empty = menu.Append(wx.ID_ANY, "Empty Trash...")
             menu.Bind(wx.EVT_MENU, self._on_empty_trash, id=mi_empty.GetId())
         elif count > 0:
@@ -1590,34 +1628,22 @@ class MainWindow(wx.Frame):
                     mi_pdf = menu.Append(wx.ID_ANY, "Add PDF...")
                     menu.Bind(wx.EVT_MENU, self._on_add_pdf, id=mi_pdf.GetId())
                 menu.AppendSeparator()
-                mi_apa = menu.Append(wx.ID_ANY, "Copy Citation (APA)")
+            else:
+                bib_sub = wx.Menu()
+                mi_bib_apa = bib_sub.Append(wx.ID_ANY, "APA")
+                mi_bib_ieee = bib_sub.Append(wx.ID_ANY, "IEEE")
                 menu.Bind(
                     wx.EVT_MENU,
-                    lambda _e: self._on_copy_citation("apa"),
-                    id=mi_apa.GetId(),
+                    lambda _e: self._on_create_bibliography("apa"),
+                    id=mi_bib_apa.GetId(),
                 )
-                mi_ieee = menu.Append(wx.ID_ANY, "Copy Citation (IEEE)")
                 menu.Bind(
                     wx.EVT_MENU,
-                    lambda _e: self._on_copy_citation("ieee"),
-                    id=mi_ieee.GetId(),
+                    lambda _e: self._on_create_bibliography("ieee"),
+                    id=mi_bib_ieee.GetId(),
                 )
+                menu.AppendSubMenu(bib_sub, "Create Bibliography from Selection")
                 menu.AppendSeparator()
-
-            bib_sub = wx.Menu()
-            mi_bib_apa = bib_sub.Append(wx.ID_ANY, "APA")
-            mi_bib_ieee = bib_sub.Append(wx.ID_ANY, "IEEE")
-            menu.Bind(
-                wx.EVT_MENU,
-                lambda _e: self._on_create_bibliography("apa"),
-                id=mi_bib_apa.GetId(),
-            )
-            menu.Bind(
-                wx.EVT_MENU,
-                lambda _e: self._on_create_bibliography("ieee"),
-                id=mi_bib_ieee.GetId(),
-            )
-            menu.AppendSubMenu(bib_sub, "Create Bibliography from Selection")
 
             del_label = (
                 "Move to Trash" if count == 1 else f"Move {count} Items to Trash"
@@ -1667,23 +1693,6 @@ class MainWindow(wx.Frame):
             self._add_pdf_by_item_id(item.id)
 
     # --- Task 4 hooks (Bibliography & BibTeX) ------------------------------
-
-    def _on_copy_citation(self, style: str) -> None:
-        if self._in_trash or self.item_list.GetSelectedItemCount() != 1:
-            return
-        item = self._get_selected_item()
-        if item is None:
-            return
-        formatter = bibliography.format_apa if style == "apa" else bibliography.format_ieee
-        text = formatter(item)
-        if wx.TheClipboard.Open():
-            try:
-                wx.TheClipboard.SetData(wx.TextDataObject(text))
-            finally:
-                wx.TheClipboard.Close()
-            self.SetStatusText(f"Copied {style.upper()} citation to clipboard.")
-        else:
-            self.SetStatusText("Could not open clipboard. Please try again.")
 
     def _on_import_bibtex(self, _event: wx.CommandEvent) -> None:
         with wx.FileDialog(
@@ -1789,21 +1798,3 @@ class MainWindow(wx.Frame):
             )
         else:
             self.SetStatusText("Could not open clipboard. Please try again.")
-
-    def _on_bibliography_menu(self, _event: wx.CommandEvent) -> None:
-        menu = wx.Menu()
-        mi_apa = menu.Append(wx.ID_ANY, "APA")
-        mi_ieee = menu.Append(wx.ID_ANY, "IEEE")
-        menu.Bind(
-            wx.EVT_MENU,
-            lambda _e: self._on_create_bibliography("apa"),
-            id=mi_apa.GetId(),
-        )
-        menu.Bind(
-            wx.EVT_MENU,
-            lambda _e: self._on_create_bibliography("ieee"),
-            id=mi_ieee.GetId(),
-        )
-        pos = wx.Point(0, self._bib_btn.GetSize().height)
-        self._bib_btn.PopupMenu(menu, pos)
-        menu.Destroy()

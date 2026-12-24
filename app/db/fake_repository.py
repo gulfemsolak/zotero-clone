@@ -141,6 +141,16 @@ def restore_item(item_id: int) -> None:
     _require(_items, item_id, "Item")
     _trashed.discard(item_id)
 
+def permanently_delete_item(item_id: int) -> None:
+    """Permanently delete a single item and its data. See repository.permanently_delete_item."""
+    _require(_items, item_id, "Item")
+    _trashed.discard(item_id)
+    del _items[item_id]
+    for note_id in [n.id for n in _notes.values() if n.item_id == item_id]:
+        del _notes[note_id]
+    for att_id in [a.id for a in _attachments.values() if a.item_id == item_id]:
+        del _attachments[att_id]
+    _memberships.difference_update({m for m in _memberships if m[0] == item_id})
 
 def list_trash() -> list[Item]:
     """Return all trashed items. See repository.list_trash."""

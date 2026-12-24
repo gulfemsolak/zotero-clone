@@ -567,6 +567,15 @@ def _write_creators_and_tags(conn: sqlite3.Connection, item_id: int, item: Item)
 def _delete_unused_tags(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM item_tags)")
 
+def permanently_delete_item(item_id: int) -> None:
+        """Permanently delete a single item (and its related records) from the database."""
+        conn = _db()
+        with conn: 
+            cur = conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
+            if cur.rowcount == 0:
+                raise KeyError(f"Item {item_id} does not exist")
+            _delete_unused_tags(conn)
+
 
 def _row_to_item(row: sqlite3.Row) -> Item:
     """Build an Item (with creators and tags) from a row of the items table."""

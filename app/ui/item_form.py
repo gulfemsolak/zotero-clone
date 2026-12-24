@@ -455,8 +455,12 @@ class _ActionChip(wx.Panel):
         return super().Enable(enable)
 
     def DoGetBestSize(self) -> wx.Size:  # noqa: N802
-        tw, th = self.GetTextExtent(self._label)
-        icon_extra = self.FromDIP(19) if self._icon else 0
+        lines = self._label.splitlines() or [""]
+        line_gap = self.FromDIP(1) if len(lines) > 1 else 0
+        extents = [self.GetTextExtent(line) for line in lines]
+        tw = max(lw for lw, _lh in extents)
+        th = sum(lh for _lw, lh in extents) + line_gap * (len(lines) - 1)
+        icon_extra = self.FromDIP(18) if self._icon else 0
         h = th + self.FromDIP(self._pad_y * 2)
         if self._min_height > 0:
             h = max(h, self.FromDIP(self._min_height))
@@ -517,6 +521,9 @@ class _ActionChip(wx.Panel):
             fg = p["text"]
             border = p["pill_border"]
 
+        lines = self._label.splitlines() or [""]
+        line_gap = float(self.FromDIP(1)) if len(lines) > 1 else 0.0
+
         gc = wx.GraphicsContext.Create(dc)
         if gc is not None:
             gc.SetPen(wx.Pen(border, 1))
@@ -525,16 +532,25 @@ class _ActionChip(wx.Panel):
                 0.5, 0.5, max(1, w - 1), max(1, h - 1), self._radius
             )
             gc.SetFont(self.GetFont(), fg)
-            tw, th = gc.GetTextExtent(self._label)
+            extents = [gc.GetTextExtent(line) for line in lines]
+            block_w = max(lw for lw, _lh in extents)
+            block_h = sum(lh for _lw, lh in extents) + line_gap * (len(lines) - 1)
+
             if self._icon:
                 icon_sz = float(self.FromDIP(13))
                 gap = float(self.FromDIP(6))
-                total_w = icon_sz + gap + tw
+                total_w = icon_sz + gap + block_w
                 start_x = (w - total_w) / 2.0
                 _draw_mini_icon(gc, self._icon, start_x, (h - icon_sz) / 2.0, icon_sz, fg)
-                gc.DrawText(self._label, start_x + icon_sz + gap, (h - th) / 2.0)
+                text_x = start_x + icon_sz + gap
             else:
-                gc.DrawText(self._label, (w - tw) / 2.0, (h - th) / 2.0)
+                text_x = (w - block_w) / 2.0
+
+            cur_y = (h - block_h) / 2.0
+            for line, (lw, lh) in zip(lines, extents):
+                offset_x = 0.0 if self._icon else (block_w - lw) / 2.0
+                gc.DrawText(line, text_x + offset_x, cur_y)
+                cur_y += lh + line_gap
             del gc
         else:
             dc.SetPen(wx.Pen(border, 1))
@@ -542,8 +558,13 @@ class _ActionChip(wx.Panel):
             dc.DrawRoundedRectangle(0, 0, w, h, self._radius)
             dc.SetFont(self.GetFont())
             dc.SetTextForeground(fg)
-            tw, th = dc.GetTextExtent(self._label)
-            dc.DrawText(self._label, int((w - tw) / 2), int((h - th) / 2))
+            extents = [dc.GetTextExtent(line) for line in lines]
+            block_w = max(lw for lw, _lh in extents)
+            block_h = sum(lh for _lw, lh in extents) + int(line_gap) * (len(lines) - 1)
+            cur_y = int((h - block_h) / 2)
+            for line, (lw, lh) in zip(lines, extents):
+                dc.DrawText(line, int((w - lw) / 2), cur_y)
+                cur_y += lh + int(line_gap)    
 
 
 class _RoundedInputFrame(wx.Panel):
@@ -648,6 +669,7 @@ class ItemFormPanel(wx.ScrolledWindow):
         on_open_pdf: Callable[[], None] | None = None,
         on_delete: Callable[[], None] | None = None,
         on_restore: Callable[[], None] | None = None,
+        on_permanent_delete: Callable[[], None] | None = None,
         on_add_pdf: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent, style=wx.VSCROLL | wx.BORDER_NONE)
@@ -656,6 +678,7 @@ class ItemFormPanel(wx.ScrolledWindow):
         self.on_open_pdf = on_open_pdf
         self.on_delete = on_delete
         self.on_restore = on_restore
+        self.on_permanent_delete = on_permanent_delete
         self.on_add_pdf = on_add_pdf
         self._view_has_pdf: bool = False
 
@@ -796,12 +819,25 @@ class ItemFormPanel(wx.ScrolledWindow):
             p,
             variant="primary",
             icon="restore",
-            pad_x=14,
-            pad_y=7,
-            min_height=34,
-            font_delta=0,
+            pad_x=11,
+            pad_y=5,
+            min_height=32,
+            font_delta=-1,
+        )
+        self._btn_view_perm_delete = _ActionChip(
+         card,
+         "Delete\nPermanently",
+         p,
+         variant="danger",
+         icon="trash",
+         pad_x=10,
+         pad_y=4,
+         min_height=32,
+         font_delta=-1,
+         bold=True,
         )
 
+        self._btn_view_perm_delete.Bind(wx.EVT_BUTTON, self._on_view_perm_delete)
         self._btn_view_open_pdf.Bind(wx.EVT_BUTTON, self._on_view_open_pdf)
         self._btn_view_edit.Bind(wx.EVT_BUTTON, self._on_enter_edit_mode)
         self._btn_view_delete.Bind(wx.EVT_BUTTON, self._on_view_delete)
@@ -810,7 +846,8 @@ class ItemFormPanel(wx.ScrolledWindow):
         action_row.Add(self._btn_view_open_pdf, 0, wx.RIGHT, 8)
         action_row.Add(self._btn_view_edit, 0, wx.RIGHT, 8)
         action_row.Add(self._btn_view_delete, 0, wx.RIGHT, 8)
-        action_row.Add(self._btn_view_restore, 0)
+        action_row.Add(self._btn_view_restore, 0, wx.EXPAND | wx.RIGHT, 8)
+        action_row.Add(self._btn_view_perm_delete, 0, wx.EXPAND)
         sizer.Add(action_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 14)
 
         # Divider
@@ -1287,6 +1324,7 @@ class ItemFormPanel(wx.ScrolledWindow):
             self._btn_view_edit.Hide()
             self._btn_view_delete.Hide()
             self._btn_view_restore.Show(self.on_restore is not None)
+            self._btn_view_perm_delete.Show(self.on_permanent_delete is not None)
         else:
             self._view_has_pdf = has_pdf
             pdf_action = self.on_open_pdf if has_pdf else self.on_add_pdf
@@ -1298,6 +1336,7 @@ class ItemFormPanel(wx.ScrolledWindow):
             self._btn_view_edit.Show(True)
             self._btn_view_delete.Show(self.on_delete is not None)
             self._btn_view_restore.Hide()
+            self._btn_view_perm_delete.Hide()
 
         # Metadata key-value rows (only filled fields)
         self._view_meta_sizer.Clear(delete_windows=True)
@@ -1403,6 +1442,10 @@ class ItemFormPanel(wx.ScrolledWindow):
     def _on_view_restore(self, _event: wx.Event) -> None:
         if self.on_restore is not None:
             self.on_restore()
+
+    def _on_view_perm_delete(self, _event: wx.Event) -> None:
+     if self.on_permanent_delete is not None:
+         self.on_permanent_delete()
 
     # --- Edit form internals -----------------------------------------------
 
