@@ -647,6 +647,7 @@ class MainWindow(wx.Frame):
 
         self.apply_theme(self._theme_mode)
         self.Bind(wx.EVT_CLOSE, self._on_close)
+        self.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
 
         # Initial load
         self.sidebar.refresh()
@@ -715,7 +716,7 @@ class MainWindow(wx.Frame):
 
         # View menu
         view_menu = wx.Menu()
-        font_inc_mi = view_menu.Append(wx.ID_ANY, "&Increase Font Size\tCtrl+=")
+        font_inc_mi = view_menu.Append(wx.ID_ANY, "&Increase Font Size\tCtrl++")
         font_dec_mi = view_menu.Append(wx.ID_ANY, "&Decrease Font Size\tCtrl+-")
         font_reset_mi = view_menu.Append(wx.ID_ANY, "&Reset Font Size\tCtrl+0")
         self.Bind(wx.EVT_MENU, lambda _e: self._adjust_font_scale(1), font_inc_mi)
@@ -2050,6 +2051,30 @@ class MainWindow(wx.Frame):
                 query = dlg.get_query()
                 self._top_search.SetValue(query)
                 self._on_top_search_changed(query)
+
+
+    def _on_char_hook(self, event: wx.KeyEvent) -> None:
+        if event.ControlDown() and not event.AltDown():
+            key = event.GetKeyCode()
+            ukey = event.GetUnicodeKey()
+            if key in (wx.WXK_NUMPAD_ADD, wx.WXK_ADD, ord("+"), ord("=")) or ukey in (
+                ord("+"),
+                ord("="),
+            ):
+                self._adjust_font_scale(1)
+                return
+            if (
+                key in (wx.WXK_NUMPAD_SUBTRACT, wx.WXK_SUBTRACT, ord("-"))
+                or ukey == ord("-")
+            ):
+                self._adjust_font_scale(-1)
+                return
+            if (
+                key in (wx.WXK_NUMPAD0, ord("0")) or ukey == ord("0")
+            ) and not event.ShiftDown():
+                self._set_font_scale(0)
+                return
+        event.Skip()
 
     def _adjust_font_scale(self, delta: int) -> None:
         self._set_font_scale(self._font_scale + delta)
