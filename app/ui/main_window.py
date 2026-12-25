@@ -682,7 +682,7 @@ class MainWindow(wx.Frame):
         self._restore_mi = edit_menu.Append(wx.ID_ANY, "&Restore from Trash")
         self.Bind(wx.EVT_MENU, self._on_restore_selected, self._restore_mi)
 
-        self._perm_delete_mi = edit_menu.Append( wx.ID_ANY, "Delete &Permanently...\tShift+Del")
+        self._perm_delete_mi = edit_menu.Append(wx.ID_ANY, "Delete &Permanently...\tShift+Del")
         self.Bind(wx.EVT_MENU, self._on_permanent_delete_selected, self._perm_delete_mi)
 
         empty_trash_mi = edit_menu.Append(wx.ID_ANY, "&Empty Trash...")
@@ -693,7 +693,7 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_MENU, self._on_show_duplicates, dups_mi)
         menubar.Append(edit_menu, "&Edit")
 
-       # Tools menu
+        # Tools menu
         tools_menu = wx.Menu()
         self._open_pdf_mi = tools_menu.Append(wx.ID_ANY, "&Open PDF\tCtrl+O")
         self.Bind(wx.EVT_MENU, self._on_open_pdf, self._open_pdf_mi)
@@ -788,8 +788,6 @@ class MainWindow(wx.Frame):
         )
         self._dup_btn.SetToolTip("Find and merge duplicate items")
 
-       
-
         self._top_bar_buttons = [
             self._new_item_btn,
             self._doi_btn,
@@ -802,7 +800,6 @@ class MainWindow(wx.Frame):
         bar_sizer.Add(self._import_pdf_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
         bar_sizer.Add(self._bar_sep, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
         bar_sizer.Add(self._dup_btn, 0, wx.ALIGN_CENTER_VERTICAL)
-      
 
         bar_sizer.AddStretchSpacer(1)
 
@@ -1576,7 +1573,7 @@ class MainWindow(wx.Frame):
                 self.repo.permanently_delete_item(item.id)
         self._selected_item_id = None
         self.refresh()
-    
+
     def _on_empty_trash(self, _event: wx.CommandEvent) -> None:
         if not self.repo.list_trash():
             return
@@ -1605,15 +1602,15 @@ class MainWindow(wx.Frame):
                 menu.Bind(wx.EVT_MENU, self._on_restore_selected, id=mi_restore.GetId())
 
                 perm_label = (
-                 "Delete Permanently..."
-                 if count == 1
-                 else f"Delete {count} Items Permanently..."
+                    "Delete Permanently..."
+                    if count == 1
+                    else f"Delete {count} Items Permanently..."
                 )
                 mi_perm = menu.Append(wx.ID_ANY, perm_label)
                 menu.Bind(
-                     wx.EVT_MENU,
-                     self._on_permanent_delete_selected,
-                     id=mi_perm.GetId(),
+                    wx.EVT_MENU,
+                    self._on_permanent_delete_selected,
+                    id=mi_perm.GetId(),
                 )
                 menu.AppendSeparator()
             mi_empty = menu.Append(wx.ID_ANY, "Empty Trash...")
