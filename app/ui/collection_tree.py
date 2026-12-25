@@ -20,6 +20,7 @@ from app.services.search import (
     get_tag_counts,
     get_unfiled_items,
 )
+from app.ui.item_drag import ItemTreeDropTarget, drop_action
 
 TYPE_CHOICES: list[tuple[str, str | None]] = [
     ("All Types", None),
@@ -688,11 +689,13 @@ class CollectionSidebarPanel(wx.Panel):
         on_items_changed: Callable[[list[Item], bool], None] | None = None,
         on_collections_changed: Callable[[], None] | None = None,
         show_search_controls: bool = True,
+        on_items_dropped: Callable[[str, list[int], int | None], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.repo = repo
         self.on_items_changed = on_items_changed
         self.on_collections_changed = on_collections_changed
+        self.on_items_dropped = on_items_dropped
         self._show_search_controls = show_search_controls
         self._theme_mode: str = _default_theme_mode()
         self._palette = _get_palette(self._theme_mode)
@@ -836,6 +839,10 @@ class CollectionSidebarPanel(wx.Panel):
 
         self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_tree_sel_changed)
         self.tree.Bind(wx.EVT_TREE_ITEM_RIGHT_CLICK, self._on_tree_right_click)
+        if self.on_items_dropped is not None:
+            self.tree.SetDropTarget(
+                ItemTreeDropTarget(self.tree, self._drop_action_for, self.on_items_dropped)
+            )
 
         self.btn_clear_tags.Bind(wx.EVT_BUTTON, self._on_clear_tags)
 
@@ -1094,6 +1101,10 @@ class CollectionSidebarPanel(wx.Panel):
         self._update_collection_buttons()
         self.refresh_tags()
         self.apply_filters()
+
+    def _drop_action_for(self, row_data: tuple[str, int | None]) -> str | None:
+        """What dropping the listed items on this tree row does (None: nothing)."""
+        return drop_action(row_data[0], in_trash=self._selected_kind == "trash")
 
     def _on_manage_collection_menu(self, _event: wx.Event) -> None:
         if self._selected_kind != "collection" or self._selected_collection_id is None:

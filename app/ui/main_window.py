@@ -18,12 +18,14 @@ from app.ui.collection_tree import (
     CollectionSidebarPanel,
     _RoundedSearchBox,
 )
+from app.ui.item_drag import ACTION_COLLECT, ACTION_RESTORE, ACTION_TRASH, drag_items
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
 from app.ui.notes_panel import NotesPanel
 from app.ui.task5 import (
     PdfDropTarget,
     add_item_by_identifier,
     attach_pdf_with_dialog,
+    attach_pdfs,
     import_pdfs_with_progress,
     open_item_pdf,
     open_phone_scanner,
@@ -938,6 +940,7 @@ class MainWindow(wx.Frame):
             self.repo,
             on_items_changed=self.update_item_list,
             show_search_controls=False,
+            on_items_dropped=self._on_items_dropped,
         )
 
         # Center pane (Warm background + Rounded card holding header & item list)
@@ -998,8 +1001,19 @@ class MainWindow(wx.Frame):
         self.item_list.Bind(wx.EVT_MOTION, self._on_list_motion)
         self.item_list.Bind(wx.EVT_LEAVE_WINDOW, self._on_list_leave)
 
-        # Task 5: Drag-and-drop PDFs onto item list
-        self.item_list.SetDropTarget(PdfDropTarget(self, self.repo, on_added=self.refresh))
+        self.item_list.Bind(wx.EVT_LIST_BEGIN_DRAG, self._on_list_begin_drag)
+
+        # Task 5: Drag-and-drop PDFs onto item list (on a row: attach to that item)
+        self.item_list.SetDropTarget(
+            PdfDropTarget(
+                self,
+                self.repo,
+                on_added=self.refresh,
+                find_item=self._item_id_at,
+                on_attach=self._attach_dropped_pdfs,
+                on_hover=self._highlight_drop_item,
+            )
+        )
 
         center_sizer.Add(header_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
         center_sizer.Add(self._center_divider, 0, wx.EXPAND | wx.TOP, 10)
@@ -1140,11 +1154,17 @@ class MainWindow(wx.Frame):
     def _add_pdf_by_item_id(self, item_id: int) -> None:
         if self._in_trash or not attach_pdf_with_dialog(self, self.repo, item_id):
             return
-        if not self.item_form.is_editing():
+        self._refresh_after_attach(item_id)
+
+    def _refresh_after_attach(self, item_id: int) -> None:
+        if self.item_form.is_editing():
+            self._refresh_around_form()
+        else:
             self.refresh(select_item_id=item_id)
-            return
-        # Refresh around the open edit form: its unsaved text and the
-        # selected row must survive. A new draft has no id of its own.
+
+    def _refresh_around_form(self) -> None:
+        """Refresh around the open edit form: its unsaved text and the
+        selected row must survive. A new draft has no id of its own."""
         form_item_id = self._selected_item_id
         selected = self._get_selected_item()
         self._keep_form = True
@@ -1153,6 +1173,79 @@ class MainWindow(wx.Frame):
         finally:
             self._keep_form = False
             self._selected_item_id = form_item_id
+
+    # --- Drag and drop -----------------------------------------------------
+
+    def _on_list_begin_drag(self, event: wx.ListEvent) -> None:
+        row = event.GetIndex()
+        if 0 <= row < len(self._items) and not self.item_list.IsSelected(row):
+            self._select_items([self._items[row].id])
+        drag_items(
+            self.item_list,
+            [item.id for item in self._get_selected_row_items() if item.id is not None],
+        )
+
+    def _on_items_dropped(
+        self, action: str, item_ids: list[int], collection_id: int | None
+    ) -> None:
+        """Apply a drop of listed items on a row of the collection tree."""
+        if action == ACTION_COLLECT and collection_id is not None:
+            self._add_items_to_collection(item_ids, collection_id)
+        elif action == ACTION_TRASH:
+            self._trash_items(item_ids)
+            self.SetStatusText(f"Moved {len(item_ids)} item(s) to Trash.")
+        elif action == ACTION_RESTORE:
+            self._restore_items(item_ids)
+            self.SetStatusText(f"Restored {len(item_ids)} item(s) from Trash.")
+
+    def _add_items_to_collection(self, item_ids: list[int], collection_id: int) -> None:
+        already_in = {item.id for item in self.repo.list_items(collection_id=collection_id)}
+        new_ids = [item_id for item_id in item_ids if item_id not in already_in]
+        self.notes_panel.save_pending_note()
+        for item_id in new_ids:
+            self.repo.add_item_to_collection(item_id, collection_id)
+
+        if self.item_form.is_editing():
+            self._refresh_around_form()
+        else:
+            self.refresh()
+            if len(item_ids) > 1:
+                self._select_items(item_ids)
+
+        names = {c.id: c.name for c in self.repo.list_collections()}
+        status = f'Added {len(new_ids)} item(s) to "{names.get(collection_id, "")}".'
+        if len(new_ids) < len(item_ids):
+            status += f" {len(item_ids) - len(new_ids)} already there."
+        self.SetStatusText(status)
+
+    def _select_items(self, item_ids: list[int]) -> None:
+        """Select these items' rows again after the list was rebuilt."""
+        self._suppress_selection_events = True
+        try:
+            for row, item in enumerate(self._items):
+                self.item_list.Select(row, item.id in item_ids)
+        finally:
+            self._suppress_selection_events = False
+        self._sync_selection_state()
+
+    def _item_id_at(self, x: int, y: int) -> int | None:
+        """Id of the listed item at this point; None on empty space or in the trash."""
+        if self._in_trash:
+            return None
+        row, _flags = self.item_list.HitTest(wx.Point(x, y))
+        return self._items[row].id if 0 <= row < len(self._items) else None
+
+    def _highlight_drop_item(self, item_id: int | None) -> None:
+        """Mark the row that a dragged PDF would be attached to (None: no row)."""
+        for row, item in enumerate(self._items):
+            state = wx.LIST_STATE_DROPHILITED if item.id == item_id else 0
+            self.item_list.SetItemState(row, state, wx.LIST_STATE_DROPHILITED)
+
+    def _attach_dropped_pdfs(self, item_id: int, paths: list[str]) -> None:
+        attached = attach_pdfs(self, self.repo, item_id, paths)
+        if attached:
+            self._refresh_after_attach(item_id)
+            self.SetStatusText(f"Attached {attached} PDF(s) to the item.")
 
     def _hit_file_row(self, pos: wx.Point) -> int:
         """Row whose File cell is at pos, or -1 (always -1 in the trash)."""
@@ -1553,10 +1646,16 @@ class MainWindow(wx.Frame):
         items = self._get_selected_items()
         if not items:
             return
+        self._trash_items([item.id for item in items if item.id is not None])
+
+    def _trash_items(self, item_ids: list[int]) -> None:
         self.notes_panel.save_pending_note()
-        for item in items:
-            if item.id is not None:
-                self.repo.delete_item(item.id)
+        for item_id in item_ids:
+            self.repo.delete_item(item_id)
+        if self.item_form.is_editing() and self._selected_item_id not in item_ids:
+            # The form holds another item or a new draft; do not lose it.
+            self._refresh_around_form()
+            return
         self._selected_item_id = None
         self.refresh()
 
@@ -1566,9 +1665,11 @@ class MainWindow(wx.Frame):
         items = self._get_selected_items()
         if not items:
             return
-        for item in items:
-            if item.id is not None:
-                self.repo.restore_item(item.id)
+        self._restore_items([item.id for item in items if item.id is not None])
+
+    def _restore_items(self, item_ids: list[int]) -> None:
+        for item_id in item_ids:
+            self.repo.restore_item(item_id)
         self._selected_item_id = None
         self.refresh()
 
