@@ -1154,9 +1154,10 @@ class MainWindow(wx.Frame):
     def _add_pdf_by_item_id(self, item_id: int) -> None:
         if self._in_trash or not attach_pdf_with_dialog(self, self.repo, item_id):
             return
-        self._refresh_after_attach(item_id)
+        self._refresh_keeping_edits(item_id)
 
-    def _refresh_after_attach(self, item_id: int) -> None:
+    def _refresh_keeping_edits(self, item_id: int) -> None:
+        """Refresh and select this item, unless that would close an open edit form."""
         if self.item_form.is_editing():
             self._refresh_around_form()
         else:
@@ -1244,7 +1245,7 @@ class MainWindow(wx.Frame):
     def _attach_dropped_pdfs(self, item_id: int, paths: list[str]) -> None:
         attached = attach_pdfs(self, self.repo, item_id, paths)
         if attached:
-            self._refresh_after_attach(item_id)
+            self._refresh_keeping_edits(item_id)
             self.SetStatusText(f"Attached {attached} PDF(s) to the item.")
 
     def _hit_file_row(self, pos: wx.Point) -> int:
@@ -1789,7 +1790,7 @@ class MainWindow(wx.Frame):
         open_phone_scanner(
             self,
             self.repo,
-            on_added=lambda item_id: self.refresh(select_item_id=item_id),
+            on_added=self._refresh_keeping_edits,
             theme_mode=self._theme_mode,
         )
 
