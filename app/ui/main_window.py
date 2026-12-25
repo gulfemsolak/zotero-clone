@@ -12,6 +12,7 @@ from app.models import ITEM_TYPES, Item
 from app.services import bibtex
 from app.services.bibliography import format_bibliography
 from app.services.duplicates import extract_year
+from app.ui.advanced_search import AdvancedSearchDialog
 from app.ui.cite_panel import CitePanel
 from app.ui.collection_tree import (
     TYPE_CHOICES,
@@ -194,6 +195,11 @@ def _draw_toolbar_icon(
     elif kind == "phone":
         gc.DrawRoundedRectangle(x + s * 0.24, y + s * 0.08, s * 0.52, s * 0.84, 2.0)
         gc.StrokeLine(x + s * 0.42, y + s * 0.76, x + s * 0.58, y + s * 0.76)
+
+    elif kind == "filter":
+        gc.StrokeLine(x + s * 0.14, y + s * 0.24, x + s * 0.86, y + s * 0.24)
+        gc.StrokeLine(x + s * 0.26, y + s * 0.50, x + s * 0.74, y + s * 0.50)
+        gc.StrokeLine(x + s * 0.38, y + s * 0.76, x + s * 0.62, y + s * 0.76)
 
 
 def _make_list_icon(
@@ -626,6 +632,7 @@ class MainWindow(wx.Frame):
         self._column_titles = ("Title", "Creator", "Year", "Type", "Publication", "File")
         self._suppress_selection_events: bool = False
         self._theme_mode: str = "light"
+        self._font_scale: int = 0
         self._palette = _get_ui_palette(self._theme_mode)
         self._type_icons: dict[str, int] = {}
         self._type_tag_icons: dict[str, int] = {}
@@ -664,7 +671,7 @@ class MainWindow(wx.Frame):
 
         phone_scan_mi = file_menu.Append(wx.ID_ANY, "Scan Book &Barcode with Phone...")
         self.Bind(wx.EVT_MENU, self._on_phone_scan, phone_scan_mi)
-        
+
         import_pdf_mi = file_menu.Append(wx.ID_ANY, "Import &PDF...\tCtrl+Shift+P")
         self.Bind(wx.EVT_MENU, self._on_import_pdfs, import_pdf_mi)
 
@@ -685,6 +692,9 @@ class MainWindow(wx.Frame):
         find_mi = edit_menu.Append(wx.ID_FIND, "&Search Library...\tCtrl+F")
         self.Bind(wx.EVT_MENU, lambda _e: self._focus_top_search(), find_mi)
 
+        adv_find_mi = edit_menu.Append(wx.ID_ANY, "&Advanced Search...\tCtrl+Shift+F")
+        self.Bind(wx.EVT_MENU, self._on_advanced_search, adv_find_mi)
+
         edit_menu.AppendSeparator()
         self._delete_mi = edit_menu.Append(wx.ID_ANY, "Move to &Trash\tDel")
         self.Bind(wx.EVT_MENU, self._on_delete_selected, self._delete_mi)
@@ -702,6 +712,16 @@ class MainWindow(wx.Frame):
         dups_mi = edit_menu.Append(wx.ID_ANY, "Find &Duplicates...")
         self.Bind(wx.EVT_MENU, self._on_show_duplicates, dups_mi)
         menubar.Append(edit_menu, "&Edit")
+
+        # View menu
+        view_menu = wx.Menu()
+        font_inc_mi = view_menu.Append(wx.ID_ANY, "&Increase Font Size\tCtrl+=")
+        font_dec_mi = view_menu.Append(wx.ID_ANY, "&Decrease Font Size\tCtrl+-")
+        font_reset_mi = view_menu.Append(wx.ID_ANY, "&Reset Font Size\tCtrl+0")
+        self.Bind(wx.EVT_MENU, lambda _e: self._adjust_font_scale(1), font_inc_mi)
+        self.Bind(wx.EVT_MENU, lambda _e: self._adjust_font_scale(-1), font_dec_mi)
+        self.Bind(wx.EVT_MENU, lambda _e: self._set_font_scale(0), font_reset_mi)
+        menubar.Append(view_menu, "&View")
 
         # Tools menu
         tools_menu = wx.Menu()
@@ -828,7 +848,7 @@ class MainWindow(wx.Frame):
 
         bar_sizer.AddStretchSpacer(1)
 
-        # Right: Rounded search box & themed Type dropdown button
+        # Right: Rounded search box, Advanced Search button & themed Type dropdown button
         self._selected_type: str | None = None
         self._top_search = _RoundedSearchBox(
             self._top_bar,
@@ -838,11 +858,24 @@ class MainWindow(wx.Frame):
             min_height=32,
             radius=8,
         )
-        self._top_search.SetMinSize((self.FromDIP(270), self.FromDIP(32)))
+        self._top_search.SetMinSize((self.FromDIP(245), self.FromDIP(32)))
         self._top_search.SetToolTip(
             "Smart filters (Ctrl+F): author:shannon  year:>2010  year:1990-2020  "
             "tag:python  has:note  has:pdf  has:doi"
         )
+
+        self._adv_search_btn = _ActionChip(
+            self._top_bar,
+            "Filter",
+            p,
+            variant="neutral",
+            icon="filter",
+            pad_x=10,
+            pad_y=6,
+            min_height=32,
+        )
+        self._adv_search_btn.SetToolTip("Advanced Search (Ctrl+Shift+F)")
+        self._top_bar_buttons.append(self._adv_search_btn)
 
         self._top_type_btn = _ActionChip(
             self._top_bar,
@@ -857,7 +890,10 @@ class MainWindow(wx.Frame):
         self._top_bar_buttons.append(self._top_type_btn)
 
         bar_sizer.Add(
-            self._top_search, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 8
+            self._top_search, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 6
+        )
+        bar_sizer.Add(
+            self._adv_search_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6
         )
         bar_sizer.Add(self._top_type_btn, 0, wx.ALIGN_CENTER_VERTICAL)
 
@@ -870,6 +906,7 @@ class MainWindow(wx.Frame):
         self._doi_btn.Bind(wx.EVT_BUTTON, self._on_add_by_identifier)
         self._import_pdf_btn.Bind(wx.EVT_BUTTON, self._on_import_pdfs)
         self._dup_btn.Bind(wx.EVT_BUTTON, self._on_show_duplicates)
+        self._adv_search_btn.Bind(wx.EVT_BUTTON, self._on_advanced_search)
         self._top_type_btn.Bind(wx.EVT_BUTTON, self._on_top_type_menu)
         self._phone_scan_btn.Bind(wx.EVT_BUTTON, self._on_phone_scan)
 
@@ -958,6 +995,20 @@ class MainWindow(wx.Frame):
         self._count_label.SetFont(count_font)
         self._count_label.SetForegroundColour(p["text"])
 
+        self._empty_trash_btn = _ActionChip(
+            self._center_card,
+            "Empty Trash",
+            p,
+            variant="neutral",
+            pad_x=11,
+            pad_y=5,
+            min_height=30,
+            font_delta=-1,
+        )
+        self._empty_trash_btn.SetToolTip("Permanently delete all items in Trash")
+        self._empty_trash_btn.Bind(wx.EVT_BUTTON, self._on_empty_trash)
+        self._empty_trash_btn.Hide()
+
         self._sort_btn = _ActionChip(
             self._center_card,
             "Sort ▾",
@@ -973,6 +1024,7 @@ class MainWindow(wx.Frame):
 
         header_sizer.Add(self._count_label, 0, wx.ALIGN_CENTER_VERTICAL)
         header_sizer.AddStretchSpacer(1)
+        header_sizer.Add(self._empty_trash_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
         header_sizer.Add(self._sort_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
 
         self._center_divider = wx.Panel(self._center_card, size=(-1, 1))
@@ -1098,6 +1150,7 @@ class MainWindow(wx.Frame):
         self._center_panel.SetBackgroundColour(p["bg"])
         self._center_card.set_palette(p)
         self._count_label.SetForegroundColour(p["text"])
+        self._empty_trash_btn.set_palette(p)
         self._sort_btn.set_palette(p)
         self._center_divider.SetBackgroundColour(p["divider"])
         self.item_list.SetBackgroundColour(p["surface"])
@@ -1525,6 +1578,10 @@ class MainWindow(wx.Frame):
             direction = "DESC" if self._sort_desc else "ASC"
             self._sort_btn.SetLabel(f"Sort: {title} ({direction}) ▾")
 
+        if hasattr(self, "_empty_trash_btn"):
+            self._empty_trash_btn.Show(self._in_trash)
+            self._empty_trash_btn.Enable(bool(self._items))
+
         self._center_card.Layout()
 
         for col_idx, base_title in enumerate(self._column_titles):
@@ -1768,6 +1825,57 @@ class MainWindow(wx.Frame):
                 menu.AppendSubMenu(bib_sub, "Create Bibliography from Selection")
                 menu.AppendSeparator()
 
+            # Add to Collection submenu
+            collections = self.repo.list_collections()
+            if collections:
+                add_col_sub = wx.Menu()
+                selected_ids = [
+                    it.id for it in self._get_selected_row_items() if it.id is not None
+                ]
+                for col in collections:
+                    if col.id is None:
+                        continue
+                    mi_col = add_col_sub.Append(wx.ID_ANY, col.name)
+                    menu.Bind(
+                        wx.EVT_MENU,
+                        lambda _e, cid=col.id, ids=selected_ids: self._add_items_to_collection(
+                            ids, cid
+                        ),
+                        id=mi_col.GetId(),
+                    )
+                menu.AppendSubMenu(add_col_sub, "Add to Collection")
+
+            # Remove from active Collection (without trashing)
+            active_col_id = (
+                self.sidebar._selected_collection_id
+                if getattr(self.sidebar, "_selected_kind", None) == "collection"
+                else None
+            )
+            if active_col_id is not None and hasattr(
+                self.repo, "remove_item_from_collection"
+            ):
+                rem_label = (
+                    "Remove from Collection"
+                    if count == 1
+                    else f"Remove {count} Items from Collection"
+                )
+                mi_rem = menu.Append(wx.ID_ANY, rem_label)
+                menu.Bind(
+                    wx.EVT_MENU,
+                    lambda _e, cid=active_col_id: self._on_remove_from_collection(cid),
+                    id=mi_rem.GetId(),
+                )
+
+            # Export selected items to BibTeX
+            exp_label = (
+                "Export Item to BibTeX..."
+                if count == 1
+                else f"Export {count} Items to BibTeX..."
+            )
+            mi_exp = menu.Append(wx.ID_ANY, exp_label)
+            menu.Bind(wx.EVT_MENU, self._on_export_selected_bibtex, id=mi_exp.GetId())
+            menu.AppendSeparator()
+
             del_label = (
                 "Move to Trash" if count == 1 else f"Move {count} Items to Trash"
             )
@@ -1932,3 +2040,86 @@ class MainWindow(wx.Frame):
             )
         else:
             self.SetStatusText("Could not open clipboard. Please try again.")
+
+    # --- Advanced Search, Font Size, Collection Removal & Selection Export ---
+
+    def _on_advanced_search(self, _event: wx.CommandEvent) -> None:
+        current = self._top_search.GetValue()
+        with AdvancedSearchDialog(self, initial_query=current) as dlg:
+            if dlg.ShowModal() == wx.ID_OK:
+                query = dlg.get_query()
+                self._top_search.SetValue(query)
+                self._on_top_search_changed(query)
+
+    def _adjust_font_scale(self, delta: int) -> None:
+        self._set_font_scale(self._font_scale + delta)
+
+    def _set_font_scale(self, scale: int) -> None:
+        clamped = max(-2, min(4, scale))
+        if clamped == self._font_scale:
+            return
+        self._font_scale = clamped
+        base_size = wx.SystemSettings.GetFont(wx.SYS_DEFAULT_GUI_FONT).GetPointSize()
+        target_size = max(8, base_size + clamped)
+
+        for widget in (
+            self.item_list,
+            self.sidebar.tree,
+            self.item_form,
+            self.notes_panel,
+            self.cite_panel,
+        ):
+            font = widget.GetFont()
+            font.SetPointSize(target_size)
+            widget.SetFont(font)
+
+        count_font = self._count_label.GetFont()
+        count_font.SetPointSize(target_size + 1)
+        self._count_label.SetFont(count_font)
+
+        self.Layout()
+        self.Refresh()
+        pct = int(round((target_size / max(1, base_size)) * 100))
+        self.SetStatusText(f"Font size: {pct}%")
+
+    def _on_remove_from_collection(self, collection_id: int) -> None:
+        items = self._get_selected_row_items()
+        ids = [it.id for it in items if it.id is not None]
+        if not ids:
+            return
+        self.notes_panel.save_pending_note()
+        for item_id in ids:
+            self.repo.remove_item_from_collection(item_id, collection_id)
+        self._selected_item_id = None
+        self.refresh()
+        self.SetStatusText(f"Removed {len(ids)} item(s) from collection.")
+
+    def _on_export_selected_bibtex(self, _event: wx.CommandEvent) -> None:
+        if self._in_trash:
+            return
+        items = self._get_selected_items()
+        if not items:
+            self.SetStatusText("No items selected.")
+            return
+        with wx.FileDialog(
+            self,
+            "Export Selected Items to BibTeX",
+            defaultFile="selected_items.bib",
+            wildcard="BibTeX files (*.bib)|*.bib",
+            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+        ) as dlg:
+            if dlg.ShowModal() == wx.ID_OK:
+                try:
+                    content = bibtex.export_bibtex(items)
+                    with open(dlg.GetPath(), "w", encoding="utf-8") as fh:
+                        fh.write(content)
+                    self.SetStatusText(
+                        f"Exported {len(items)} selected item(s) to BibTeX."
+                    )
+                except OSError as exc:
+                    wx.MessageBox(
+                        f"Failed to export BibTeX file:\n{exc}",
+                        "Export Error",
+                        wx.OK | wx.ICON_ERROR,
+                        self,
+                    )
