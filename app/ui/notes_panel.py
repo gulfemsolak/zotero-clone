@@ -119,7 +119,7 @@ class _ActionChip(wx.Panel):
         pad_y: int = 4,
         radius: int = 7,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self._label = label
         self._palette = palette
         self._variant = variant
@@ -257,7 +257,7 @@ class _RoundedInputFrame(wx.Panel):
         padding: int = 7,
         radius: int = 8,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._palette = palette
         self._radius = radius
         self._focused = False
@@ -342,7 +342,7 @@ class _SegmentedTabBar(wx.Panel):
         palette: dict[str, wx.Colour],
         on_change: Callable[[int], None],
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self._labels = list(labels)
         self._palette = palette
         self._on_change = on_change
@@ -456,7 +456,7 @@ class _NoteRow(wx.Panel):
         palette: dict[str, wx.Colour],
         on_select: Callable[[int], None],
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self.index = index
         self._preview = preview
         self._selected = selected
@@ -638,7 +638,7 @@ class _CollectionRow(wx.Panel):
         palette: dict[str, wx.Colour],
         on_toggle: Callable[[int, bool], None],
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self.col_id = col_id
         self._name = name
         self._depth = depth
@@ -844,7 +844,7 @@ class _RemovableTagPill(wx.Panel):
         palette: dict[str, wx.Colour],
         on_remove: Callable[[str], None],
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self.tag = tag
         self._editable = editable
         self._palette = palette
@@ -997,7 +997,7 @@ class _SurfaceCard(wx.Panel):
     """Clean white rounded card holding each tab's content."""
 
     def __init__(self, parent: wx.Window, palette: dict[str, wx.Colour]) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._palette = palette
         self.SetBackgroundColour(palette["surface"])
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
