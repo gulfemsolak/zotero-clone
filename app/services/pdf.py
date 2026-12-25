@@ -20,7 +20,12 @@ from pypdf import PdfReader
 from pypdf.errors import DependencyError, PyPdfError
 
 from app.models import Attachment, Creator, Item
-from app.services.attachments import ATTACHMENTS_DIR, to_absolute_path, to_stored_path
+from app.services.attachments import (
+    ATTACHMENTS_DIR,
+    remove_attachment,
+    to_absolute_path,
+    to_stored_path,
+)
 from app.services.duplicates import find_duplicate
 from app.services.identifiers import find_doi_in_text
 from app.services.metadata import MetadataError, fetch_by_doi
@@ -116,6 +121,20 @@ def attach_pdf_to_item(
         raise
     return attachment
 
+def replace_pdf_attachment(
+    old_attachment: Attachment,
+    new_path: str,
+    repo,
+    folder: Path = ATTACHMENTS_DIR,
+) -> Attachment:
+    """Attach `new_path` to the item, then remove `old_attachment` and its managed file."""
+    if old_attachment.id is None:
+        raise ValueError("Cannot replace an unsaved attachment.")
+    new_attachment = attach_pdf_to_item(
+        new_path, old_attachment.item_id, repo, folder=folder
+    )
+    remove_attachment(old_attachment, repo, folder=folder)
+    return new_attachment
 
 def _check_attachable(path: str) -> None:
     """Raise PdfImportError unless `path` is a .pdf file whose pages can be read.

@@ -31,8 +31,13 @@ from app.ui.task5 import (
     open_item_pdf,
     open_phone_scanner,
     show_duplicates,
+    remove_pdf_with_dialog,
+    replace_pdf_with_dialog,
 )
-
+from app.services.attachments import (
+    empty_trash_with_files,
+    permanently_delete_item_with_files,
+)
 
 def format_creators_short(item: Item) -> str:
     """Format creators compactly for the center item list."""
@@ -730,6 +735,11 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_MENU, self._on_open_pdf, self._open_pdf_mi)
 
         self._add_pdf_mi = tools_menu.Append(wx.ID_ANY, "A&dd PDF...")
+        self._replace_pdf_mi = tools_menu.Append(wx.ID_ANY, "Re&place PDF...")
+        self.Bind(wx.EVT_MENU, self._on_replace_pdf, self._replace_pdf_mi)
+
+        self._remove_pdf_mi = tools_menu.Append(wx.ID_ANY, "&Remove PDF...")
+        self.Bind(wx.EVT_MENU, self._on_remove_pdf, self._remove_pdf_mi)
         self.Bind(wx.EVT_MENU, self._on_add_pdf, self._add_pdf_mi)
 
         tools_menu.AppendSeparator()
@@ -1103,6 +1113,8 @@ class MainWindow(wx.Frame):
             on_restore=lambda: self._on_restore_selected(None),
             on_permanent_delete=lambda: self._on_permanent_delete_selected(None),
             on_add_pdf=lambda: self._on_add_pdf(None),
+            on_replace_pdf=lambda: self._on_replace_pdf(None),
+            on_remove_pdf=lambda: self._on_remove_pdf(None),
         )
         self.notes_panel = NotesPanel(
             self._right_notebook,
@@ -1662,7 +1674,8 @@ class MainWindow(wx.Frame):
         can_restore = has_selection and in_trash
         can_open = single_selection and not in_trash
         selected = self._get_selected_item() if can_open else None
-        can_add_pdf = selected is not None and selected.id not in self._pdf_item_ids
+        has_pdf = selected is not None and selected.id in self._pdf_item_ids
+        can_add_pdf = selected is not None and not has_pdf
         can_bib = has_selection and not in_trash
 
         self._delete_mi.Enable(can_delete)
@@ -1670,6 +1683,8 @@ class MainWindow(wx.Frame):
         self._perm_delete_mi.Enable(can_restore)
         self._open_pdf_mi.Enable(can_open)
         self._add_pdf_mi.Enable(can_add_pdf)
+        self._replace_pdf_mi.Enable(has_pdf)
+        self._remove_pdf_mi.Enable(has_pdf)
         self._bib_sub_mi.Enable(can_bib)
 
     def _on_item_saved(self, item_id: int) -> None:
@@ -1754,7 +1769,7 @@ class MainWindow(wx.Frame):
             return
         for item in items:
             if item.id is not None:
-                self.repo.permanently_delete_item(item.id)
+                permanently_delete_item_with_files(item.id, self.repo)
         self._selected_item_id = None
         self.refresh()
 
@@ -1768,7 +1783,7 @@ class MainWindow(wx.Frame):
             self,
         )
         if answer == wx.YES:
-            self.repo.empty_trash()
+            empty_trash_with_files(self.repo)
             self._selected_item_id = None
             self.refresh()
 
@@ -1805,6 +1820,10 @@ class MainWindow(wx.Frame):
                 if item is not None and item.id in self._pdf_item_ids:
                     mi_pdf = menu.Append(wx.ID_ANY, "Open PDF")
                     menu.Bind(wx.EVT_MENU, self._on_open_pdf, id=mi_pdf.GetId())
+                    mi_replace = menu.Append(wx.ID_ANY, "Replace PDF...")
+                    menu.Bind(wx.EVT_MENU, self._on_replace_pdf, id=mi_replace.GetId())
+                    mi_remove = menu.Append(wx.ID_ANY, "Remove PDF...")
+                    menu.Bind(wx.EVT_MENU, self._on_remove_pdf, id=mi_remove.GetId())
                 else:
                     mi_pdf = menu.Append(wx.ID_ANY, "Add PDF...")
                     menu.Bind(wx.EVT_MENU, self._on_add_pdf, id=mi_pdf.GetId())
@@ -1931,6 +1950,24 @@ class MainWindow(wx.Frame):
         item = self._get_selected_item()
         if item is not None and item.id is not None:
             self._add_pdf_by_item_id(item.id)
+
+    def _on_replace_pdf(self, _event: wx.Event | None) -> None:
+        if self._in_trash or self.item_list.GetSelectedItemCount() != 1:
+            return
+        item = self._get_selected_item()
+        if item is not None and item.id is not None:
+            if replace_pdf_with_dialog(self, self.repo, item.id):
+                self._refresh_keeping_edits(item.id)
+                self.SetStatusText("Replaced attached PDF.")
+
+    def _on_remove_pdf(self, _event: wx.Event | None) -> None:
+        if self._in_trash or self.item_list.GetSelectedItemCount() != 1:
+            return
+        item = self._get_selected_item()
+        if item is not None and item.id is not None:
+            if remove_pdf_with_dialog(self, self.repo, item.id):
+                self._refresh_keeping_edits(item.id)
+                self.SetStatusText("Removed attached PDF.")
 
     # --- Task 4 hooks (Bibliography & BibTeX) ------------------------------
 

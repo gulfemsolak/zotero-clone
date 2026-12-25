@@ -11,6 +11,7 @@ from typing import Any
 
 import wx
 
+from app.services.attachments import empty_trash_with_files
 from app.db.text_search import fold_for_search
 from app.models import Collection, Item
 from app.services.search import (
@@ -1244,7 +1245,7 @@ class CollectionSidebarPanel(wx.Panel):
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
         )
         if confirm.ShowModal() == wx.ID_YES:
-            self.repo.empty_trash()
+            empty_trash_with_files(self.repo)
             self.refresh()
         confirm.Destroy()
 

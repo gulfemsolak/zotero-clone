@@ -13,6 +13,7 @@ Each entry point needs one line in the main window (Task 2):
 
 from app.ui.task5.add_by_identifier import AddByIdentifierDialog, add_item_by_identifier
 from app.ui.task5.attach_pdf import attach_pdf_with_dialog, attach_pdfs
+from app.ui.task5.manage_pdf import remove_pdf_with_dialog, replace_pdf_with_dialog
 from app.ui.task5.duplicates_dialog import DuplicatesDialog, show_duplicates
 from app.ui.task5.open_pdf import open_item_pdf
 from app.ui.task5.pdf_drop import PdfDropTarget, PdfImportDialog, import_pdfs_with_progress
@@ -24,4 +25,5 @@ __all__ = [
     "PdfDropTarget", "PdfImportDialog", "import_pdfs_with_progress",
     "PhoneScannerDialog", "open_phone_scanner",
     "open_item_pdf", "attach_pdf_with_dialog", "attach_pdfs",
+    "remove_pdf_with_dialog", "replace_pdf_with_dialog",
 ]

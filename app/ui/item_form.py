@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 import webbrowser
+from pathlib import Path
 
 import wx
 
@@ -672,6 +673,8 @@ class ItemFormPanel(wx.ScrolledWindow):
         on_restore: Callable[[], None] | None = None,
         on_permanent_delete: Callable[[], None] | None = None,
         on_add_pdf: Callable[[], None] | None = None,
+        on_replace_pdf: Callable[[], None] | None = None,
+        on_remove_pdf: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent, style=wx.VSCROLL | wx.HSCROLL | wx.BORDER_NONE)
         self.repo = repo
@@ -681,7 +684,8 @@ class ItemFormPanel(wx.ScrolledWindow):
         self.on_restore = on_restore
         self.on_permanent_delete = on_permanent_delete
         self.on_add_pdf = on_add_pdf
-        self._view_has_pdf: bool = False
+        self.on_replace_pdf = on_replace_pdf
+        self.on_remove_pdf = on_remove_pdf
 
         self._theme_mode: str = _default_theme_mode()
         self._palette = _get_palette(self._theme_mode)
@@ -1316,6 +1320,20 @@ class ItemFormPanel(wx.ScrolledWindow):
         except Exception:
             return False
 
+    def _list_pdf_names(self, item: Item) -> list[str]:
+        if item.id is None or not hasattr(self.repo, "list_attachments"):
+            return []
+        try:
+            attachments = self.repo.list_attachments(item.id)
+            return [
+                Path(str(getattr(att, "file_path", ""))).name
+                for att in attachments
+                if getattr(att, "mime_type", "") == "application/pdf"
+                or str(getattr(att, "file_path", "")).lower().endswith(".pdf")
+            ]
+        except Exception:
+            return []
+
     def _populate_view_card(self, item: Item) -> None:
         p = self._palette
         type_label = ITEM_TYPE_LABELS.get(item.item_type, item.item_type)
@@ -1367,8 +1385,9 @@ class ItemFormPanel(wx.ScrolledWindow):
                 link_kind = field_name if field_name in ("url", "doi") else None
                 rows_data.append((label_text, val, link_kind))
 
+        pdf_names = self._list_pdf_names(item)
         label_w = self.FromDIP(108)
-        if not rows_data:
+        if not rows_data and not pdf_names:
             empty_meta = wx.StaticText(
                 self._view_card, label="No additional metadata. Click Edit to add details."
             )
@@ -1424,6 +1443,77 @@ class ItemFormPanel(wx.ScrolledWindow):
 
                 row_panel.SetSizer(row_sizer)
                 self._view_meta_sizer.Add(row_panel, 0, wx.EXPAND | wx.BOTTOM, 6)
+
+            if pdf_names:
+                pdf_row = wx.Panel(self._view_card)
+                pdf_row.SetBackgroundColour(p["surface"])
+                pdf_sizer = wx.BoxSizer(wx.HORIZONTAL)
+
+                k_lbl = wx.StaticText(
+                    pdf_row,
+                    label="PDF" if len(pdf_names) == 1 else "PDFs",
+                    size=(label_w, -1),
+                )
+                k_lbl.SetForegroundColour(p["muted"])
+                k_font = k_lbl.GetFont()
+                k_font.SetPointSize(max(8, k_font.GetPointSize() - 1))
+                k_lbl.SetFont(k_font)
+
+                summary = (
+                    pdf_names[0]
+                    if len(pdf_names) == 1
+                    else f"{pdf_names[0]} (+{len(pdf_names) - 1} more)"
+                )
+                v_lbl = wx.StaticText(
+                    pdf_row,
+                    label=summary,
+                    style=wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE,
+                )
+                v_lbl.SetMinSize((self.FromDIP(40), -1))
+                v_lbl.SetForegroundColour(p["text"])
+                v_lbl.SetToolTip("\n".join(pdf_names))
+
+                pdf_sizer.Add(k_lbl, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+                pdf_sizer.Add(v_lbl, 1, wx.ALIGN_CENTER_VERTICAL)
+
+                if not self._read_only and self.on_replace_pdf is not None:
+                    replace_chip = _ActionChip(
+                        pdf_row,
+                        "Replace",
+                        p,
+                        variant="soft",
+                        pad_x=8,
+                        pad_y=3,
+                        font_delta=-1,
+                    )
+                    replace_chip.SetToolTip("Replace attached PDF")
+                    replace_chip.Bind(
+                        wx.EVT_BUTTON, lambda _e: self.on_replace_pdf()
+                    )
+                    pdf_sizer.Add(
+                        replace_chip, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 6
+                    )
+
+                if not self._read_only and self.on_remove_pdf is not None:
+                    remove_chip = _ActionChip(
+                        pdf_row,
+                        "×",
+                        p,
+                        variant="danger",
+                        pad_x=7,
+                        pad_y=3,
+                        font_delta=-1,
+                    )
+                    remove_chip.SetToolTip("Remove attached PDF")
+                    remove_chip.Bind(
+                        wx.EVT_BUTTON, lambda _e: self.on_remove_pdf()
+                    )
+                    pdf_sizer.Add(
+                        remove_chip, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 4
+                    )
+
+                pdf_row.SetSizer(pdf_sizer)
+                self._view_meta_sizer.Add(pdf_row, 0, wx.EXPAND | wx.BOTTOM, 6)
 
         # Abstract & Extra
         has_abstract = bool(item.abstract.strip())
