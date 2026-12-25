@@ -2,6 +2,7 @@
 
 Task 2 usage (one line, e.g. for the item list):
     self.item_list.SetDropTarget(PdfDropTarget(self, repo, on_added=self.refresh))
+With find_item and on_attach, PDFs dropped on an existing item are attached to it.
 """
 
 from __future__ import annotations
@@ -19,21 +20,59 @@ from app.ui.task5.formatting import BORDER, ok_colour, text_colour
 
 
 class PdfDropTarget(wx.FileDropTarget):
-    """Accepts dropped files and imports the PDFs among them."""
+    """Accepts dropped files and imports the PDFs among them.
 
-    def __init__(self, window: wx.Window, repo, on_added: Callable[[], None] | None = None):
+    find_item(x, y) returns the id of the item at that point, or None. PDFs
+    dropped on an item go to on_attach(item_id, paths) instead of becoming new
+    items. on_hover(item_id) is called when the item under the mouse changes.
+    """
+
+    def __init__(self, window: wx.Window, repo, on_added: Callable[[], None] | None = None,
+                 find_item: Callable[[int, int], int | None] | None = None,
+                 on_attach: Callable[[int, list[str]], None] | None = None,
+                 on_hover: Callable[[int | None], None] | None = None):
         super().__init__()
         self.window = window
         self.repo = repo
         self.on_added = on_added
+        self.find_item = find_item
+        self.on_attach = on_attach
+        self.on_hover = on_hover
+        self._hovered: int | None = None
+
+    def _item_at(self, x: int, y: int) -> int | None:
+        if self.find_item is None or self.on_attach is None:
+            return None
+        return self.find_item(x, y)
+
+    def _hover(self, item_id: int | None) -> None:
+        if item_id != self._hovered:
+            self._hovered = item_id
+            if self.on_hover:
+                self.on_hover(item_id)
+
+    def OnEnter(self, x: int, y: int, default: int) -> int:
+        return self.OnDragOver(x, y, default)
+
+    def OnDragOver(self, x: int, y: int, default: int) -> int:
+        self._hover(self._item_at(x, y))
+        return default
+
+    def OnLeave(self) -> None:
+        self._hover(None)
 
     def OnDropFiles(self, x: int, y: int, filenames: list[str]) -> bool:
+        self._hover(None)
         pdfs = [name for name in filenames if name.lower().endswith(".pdf")]
         if not pdfs:
             return False
         # We are still inside the operating system's drag-and-drop call.
         # Opening a dialog here would keep Finder/Explorer waiting, so we
         # return first and open it a moment later.
+        item_id = self._item_at(x, y)
+        if item_id is not None:
+            wx.CallAfter(self.on_attach, item_id, pdfs)
+            return True
         wx.CallAfter(import_pdfs_with_progress, self.window, self.repo, pdfs, self.on_added)
         return True
 

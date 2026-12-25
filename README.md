@@ -116,7 +116,8 @@ Each Task 5 feature needs one line in the main window (`from app.ui.task5 import
 
 ```python
 new_id = add_item_by_identifier(self, repo)
-self.item_list.SetDropTarget(PdfDropTarget(self, repo, on_added=self.refresh))
+self.item_list.SetDropTarget(PdfDropTarget(self, repo, on_added=self.refresh,
+                                           find_item=..., on_attach=...))
 import_pdfs_with_progress(self, repo, paths, on_added=self.refresh)
 merged = show_duplicates(self, repo)
 open_item_pdf(self, repo, item_id)
@@ -124,7 +125,7 @@ added = attach_pdf_with_dialog(self, repo, item_id)
 ```
 
 - `add_item_by_identifier` opens the "Add Item by Identifier" dialog, fetches metadata for a DOI or ISBN, and returns the new item's id (or `None` if cancelled).
-- `PdfDropTarget` lets the user drop PDFs onto the item list; each one becomes an item with the PDF attached, and `on_added` refreshes the list.
+- `PdfDropTarget` lets the user drop PDFs onto the item list; each one becomes an item with the PDF attached, and `on_added` refreshes the list. With `find_item(x, y)` and `on_attach(item_id, paths)`, PDFs dropped on an existing item's row are attached to that item instead (`attach_pdfs`).
 - `import_pdfs_with_progress` does the same for paths chosen in a file dialog (e.g. a File → Import PDF… menu item), showing a progress checklist.
 - `show_duplicates` opens the duplicates dialog where the user can merge items, and returns how many merges were made, so the list only needs refreshing if it is above 0.
 - `open_item_pdf` opens the item's PDF in the system's viewer (call it on item double-click or from an "Open PDF" menu item); it asks which one if there are several and shows a message if there is none or the file is missing.
@@ -159,6 +160,7 @@ self.notes_panel.save_pending_note()
 - `app/ui/item_form.py` implements `ItemFormPanel` with dynamic fields per item type (`journalArticle`, `book`, `webpage`, `thesis`), creator rows, validation, save, and revert.
 
 - `CollectionSidebarPanel` provides search, item-type filtering, the nested collection tree (`My Library`, `Unfiled Items`, `Trash`), context menus, and the tag selector; it calls `on_items_changed(items, in_trash)` whenever the active filter changes.
+- Items dragged from the item list can be dropped on the tree (`app/ui/item_drag.py`): on a collection to add them to it, on `Trash` to delete them, and from the trash on `My Library` to restore them. The sidebar calls `on_items_dropped(action, item_ids, collection_id)` and the main window makes the change.
 - `NotesPanel` is a tabbed `wx.Panel` (`Notes`, `Tags`, `Collections`) that can be placed inside the right-pane `wx.Notebook` alongside the `Info` tab; `on_tags_changed` and `on_collections_changed` keep the sidebar counts in sync.
 - `set_item(selected_item)` loads the selected item's notes, tags, and collection memberships (pass `None` when no item is selected) and auto-saves any unsaved note edits before switching.
 - `sidebar.refresh()` and `notes_panel.refresh_collections()` should be called after adding, editing, deleting, or restoring items in the main window; call `save_pending_note()` before closing the app.
