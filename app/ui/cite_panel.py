@@ -139,7 +139,7 @@ class _SurfaceCard(wx.Panel):
     """Clean white rounded card matching the rest of the right pane."""
 
     def __init__(self, parent: wx.Window, palette: dict[str, wx.Colour]) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._palette = palette
         self.SetBackgroundColour(palette["surface"])
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
@@ -182,7 +182,7 @@ class _ActionChip(wx.Panel):
         pad_y: int = 4,
         radius: int = 7,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self._label = label
         self._palette = palette
         self._variant = variant
@@ -317,7 +317,7 @@ class _StyleSegmentedControl(wx.Panel):
         palette: dict[str, wx.Colour],
         on_change: Callable[[str], None],
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self._options = list(options)
         self._palette = palette
         self._on_change = on_change
@@ -426,7 +426,7 @@ class _RoundedReadOnlyBox(wx.Panel):
         padding: int = 8,
         radius: int = 8,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._palette = palette
         self._radius = radius
         self._base_font = self.GetFont()

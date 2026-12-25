@@ -26,6 +26,7 @@ from app.ui.task5 import (
     attach_pdf_with_dialog,
     import_pdfs_with_progress,
     open_item_pdf,
+    open_phone_scanner,
     show_duplicates,
 )
 
@@ -188,6 +189,10 @@ def _draw_toolbar_icon(
         gc.StrokeLine(x + s * 0.56, y + s * 0.66, x + s * 0.70, y + s * 0.82)
         gc.StrokeLine(x + s * 0.84, y + s * 0.66, x + s * 0.70, y + s * 0.82)
 
+    elif kind == "phone":
+        gc.DrawRoundedRectangle(x + s * 0.24, y + s * 0.08, s * 0.52, s * 0.84, 2.0)
+        gc.StrokeLine(x + s * 0.42, y + s * 0.76, x + s * 0.58, y + s * 0.76)
+
 
 def _make_list_icon(
     kind: str, mode: str, palette: dict[str, wx.Colour], size: int = 16
@@ -273,7 +278,7 @@ class _SurfaceCard(wx.Panel):
     """Rounded card container matching sidebar and right-pane cards."""
 
     def __init__(self, parent: wx.Window, palette: dict[str, wx.Colour]) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._palette = palette
         self.SetBackgroundColour(palette["surface"])
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
@@ -320,7 +325,7 @@ class _ActionChip(wx.Panel):
         min_height: int = 0,
         bold: bool | None = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self._label = label
         self._palette = palette
         self._variant = variant
@@ -469,7 +474,7 @@ class _RightTabBar(wx.Panel):
         palette: dict[str, wx.Colour],
         on_change: Callable[[int], None],
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self._labels = list(labels)
         self._palette = palette
         self._on_change = on_change
@@ -655,6 +660,9 @@ class MainWindow(wx.Frame):
         add_id_mi = file_menu.Append(wx.ID_ANY, "Add Item by &DOI / ISBN...\tCtrl+Shift+I")
         self.Bind(wx.EVT_MENU, self._on_add_by_identifier, add_id_mi)
 
+        phone_scan_mi = file_menu.Append(wx.ID_ANY, "Scan Book &Barcode with Phone...")
+        self.Bind(wx.EVT_MENU, self._on_phone_scan, phone_scan_mi)
+        
         import_pdf_mi = file_menu.Append(wx.ID_ANY, "Import &PDF...\tCtrl+Shift+P")
         self.Bind(wx.EVT_MENU, self._on_import_pdfs, import_pdf_mi)
 
@@ -730,7 +738,7 @@ class MainWindow(wx.Frame):
     def _build_top_bar(self) -> None:
         """Modern themed top bar combining icon action buttons, search, and type filter."""
         p = self._palette
-        self._top_bar = wx.Panel(self)
+        self._top_bar = wx.Panel(self, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._top_bar.SetBackgroundColour(p["surface"])
 
         bar_sizer = wx.BoxSizer(wx.HORIZONTAL)
@@ -760,6 +768,19 @@ class MainWindow(wx.Frame):
             bold=True,
         )
         self._doi_btn.SetToolTip("Add item automatically by DOI or ISBN")
+
+        self._phone_scan_btn = _ActionChip(
+            self._top_bar,
+            "Phone Scan",
+            p,
+            variant="soft",
+            icon="phone",
+            pad_x=12,
+            pad_y=6,
+            min_height=32,
+            bold=True,
+        )
+        self._phone_scan_btn.SetToolTip("Scan a book's ISBN barcode with your phone camera")
 
         self._import_pdf_btn = _ActionChip(
             self._top_bar,
@@ -791,12 +812,14 @@ class MainWindow(wx.Frame):
         self._top_bar_buttons = [
             self._new_item_btn,
             self._doi_btn,
+            self._phone_scan_btn,
             self._import_pdf_btn,
             self._dup_btn,
         ]
 
         bar_sizer.Add(self._new_item_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
         bar_sizer.Add(self._doi_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
+        bar_sizer.Add(self._phone_scan_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 7)
         bar_sizer.Add(self._import_pdf_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
         bar_sizer.Add(self._bar_sep, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
         bar_sizer.Add(self._dup_btn, 0, wx.ALIGN_CENTER_VERTICAL)
@@ -846,6 +869,7 @@ class MainWindow(wx.Frame):
         self._import_pdf_btn.Bind(wx.EVT_BUTTON, self._on_import_pdfs)
         self._dup_btn.Bind(wx.EVT_BUTTON, self._on_show_duplicates)
         self._top_type_btn.Bind(wx.EVT_BUTTON, self._on_top_type_menu)
+        self._phone_scan_btn.Bind(wx.EVT_BUTTON, self._on_phone_scan)
 
     def _focus_top_search(self) -> None:
         self._top_search.SetFocus()
@@ -1660,6 +1684,14 @@ class MainWindow(wx.Frame):
         if new_id is not None:
             self.refresh(select_item_id=new_id)
 
+    def _on_phone_scan(self, _event: wx.CommandEvent) -> None:
+        open_phone_scanner(
+            self,
+            self.repo,
+            on_added=lambda item_id: self.refresh(select_item_id=item_id),
+            theme_mode=self._theme_mode,
+        )
+
     def _on_import_pdfs(self, _event: wx.CommandEvent) -> None:
         with wx.FileDialog(
             self,
@@ -1765,6 +1797,9 @@ class MainWindow(wx.Frame):
     # --- Lifecycle ---------------------------------------------------------
 
     def _on_close(self, event: wx.CloseEvent) -> None:
+        dlg = getattr(self, "_phone_scanner_dlg", None)
+        if dlg:
+            dlg.Close()
         self.notes_panel.save_pending_note()
         event.Skip()
 

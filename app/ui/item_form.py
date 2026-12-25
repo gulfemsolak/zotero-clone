@@ -255,7 +255,7 @@ class _SurfaceCard(wx.Panel):
     """Clean rounded card matching the sidebar and notes panels."""
 
     def __init__(self, parent: wx.Window, palette: dict[str, wx.Colour]) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._palette = palette
         self.SetBackgroundColour(palette["surface"])
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
@@ -297,7 +297,7 @@ class _BadgePill(wx.Panel):
         icon: str | None = None,
         theme_mode: str = "light",
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self._label = label
         self._palette = palette
         self._variant = variant
@@ -405,7 +405,7 @@ class _ActionChip(wx.Panel):
         min_height: int = 0,
         bold: bool | None = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self._label = label
         self._palette = palette
         self._variant = variant
@@ -581,7 +581,7 @@ class _RoundedInputFrame(wx.Panel):
         padding: int = 5,
         radius: int = 7,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._palette = palette
         self._radius = radius
         self._focused = False
@@ -590,8 +590,9 @@ class _RoundedInputFrame(wx.Panel):
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         ctrl_style = wx.BORDER_NONE | (wx.TE_MULTILINE if multiline else 0)
         self.ctrl = wx.TextCtrl(self, value=value, style=ctrl_style)
+        self.ctrl.SetMinSize((self.FromDIP(30), -1))
         if min_height > 0:
-            self.SetMinSize((-1, min_height))
+            self.SetMinSize((self.FromDIP(44), min_height))
         self._apply_ctrl_colors()
 
         sizer = wx.BoxSizer(wx.VERTICAL)
@@ -672,7 +673,7 @@ class ItemFormPanel(wx.ScrolledWindow):
         on_permanent_delete: Callable[[], None] | None = None,
         on_add_pdf: Callable[[], None] | None = None,
     ) -> None:
-        super().__init__(parent, style=wx.VSCROLL | wx.BORDER_NONE)
+        super().__init__(parent, style=wx.VSCROLL | wx.HSCROLL | wx.BORDER_NONE)
         self.repo = repo
         self.on_saved = on_saved
         self.on_open_pdf = on_open_pdf
@@ -707,7 +708,7 @@ class ItemFormPanel(wx.ScrolledWindow):
         self._view_meta_wrappable: list[tuple[wx.StaticText, str]] = []
 
         self.SetBackgroundColour(self._palette["bg"])
-        self.SetScrollRate(0, 12)
+        self.SetScrollRate(10, 12)
         self._build_ui()
         self.Bind(wx.EVT_SIZE, self._on_size)
         self.set_item(None)
@@ -934,6 +935,7 @@ class ItemFormPanel(wx.ScrolledWindow):
         self._type_choice = wx.Choice(
             card, choices=[ITEM_TYPE_LABELS[t] for t in ITEM_TYPES]
         )
+        self._type_choice.SetMinSize((self.FromDIP(80), -1))
         self._type_choice.SetBackgroundColour(p["surface"])
         self._type_choice.SetForegroundColour(p["text"])
         self._type_choice.Bind(wx.EVT_CHOICE, self._on_type_changed)
@@ -1067,7 +1069,10 @@ class ItemFormPanel(wx.ScrolledWindow):
         # Action footer
         add_divider()
         btn_row = wx.BoxSizer(wx.HORIZONTAL)
-        self._status_label = wx.StaticText(card, label="")
+        self._status_label = wx.StaticText(
+            card, label="", style=wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE
+        )
+        self._status_label.SetMinSize((0, -1))
         status_font = self._status_label.GetFont()
         status_font.SetPointSize(max(8, status_font.GetPointSize() - 1))
         self._status_label.SetFont(status_font)
@@ -1113,6 +1118,7 @@ class ItemFormPanel(wx.ScrolledWindow):
             self._btn_view_edit,
             self._btn_view_delete,
             self._btn_view_restore,
+            self._btn_view_perm_delete,
         ):
             btn.set_palette(p)
         self._view_abstract_panel.SetBackgroundColour(p["surface"])
@@ -1162,6 +1168,13 @@ class ItemFormPanel(wx.ScrolledWindow):
             self._last_wrap_width = w
             wx.CallAfter(self._rewrap_empty_text)
             wx.CallAfter(self._rewrap_view_texts)
+            wx.CallAfter(self._refresh_edit_scroll)
+
+    def _refresh_edit_scroll(self) -> None:
+        if self and self._form_panel.IsShown():
+            self._form_panel.Layout()
+            self.Layout()
+            self.FitInside()
 
     def _rewrap_empty_text(self) -> None:
         if not self or not self._empty_card.IsShown():
@@ -1175,6 +1188,7 @@ class ItemFormPanel(wx.ScrolledWindow):
         self._empty_label.SetLabel(self._empty_message)
         self._empty_label.Wrap(max_w)
         self._empty_card.Layout()
+        self._empty_card.Refresh()
         self.Layout()
         self.FitInside()
     
@@ -1377,8 +1391,11 @@ class ItemFormPanel(wx.ScrolledWindow):
 
                 if link_kind is not None:
                     v_lbl = wx.StaticText(
-                        row_panel, label=value_text, style=wx.ST_ELLIPSIZE_END
+                        row_panel,
+                        label=value_text,
+                        style=wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE,
                     )
+                    v_lbl.SetMinSize((self.FromDIP(40), -1))
                     v_lbl.SetToolTip(value_text)
                 else:
                     v_lbl = wx.StaticText(row_panel, label=value_text)

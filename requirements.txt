@@ -3,3 +3,5 @@ requests
 bibtexparser>=1.4,<3
 pypdf
 pytest
+qrcode[pil]
+zxing-cpp

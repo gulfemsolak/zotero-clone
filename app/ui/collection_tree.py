@@ -151,7 +151,7 @@ class _CardPanel(wx.Panel):
     """White rounded surface card painted over the warm-ivory sidebar canvas."""
 
     def __init__(self, parent: wx.Window, palette: dict[str, wx.Colour]) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._palette = palette
         self.SetBackgroundColour(palette["surface"])
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
@@ -193,7 +193,7 @@ class _RoundedSearchBox(wx.Panel):
         min_height: int = 30,
         radius: int = 8,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.FULL_REPAINT_ON_RESIZE)
         self._palette = palette
         self._on_change = on_change
         self._radius = radius
@@ -379,7 +379,7 @@ class _FlatButton(wx.Panel):
         font_size_delta: int = -1,
         min_height: int = 0,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self._label = label
         self._palette = palette
         self._pad_x = pad_x
@@ -521,7 +521,7 @@ class _TagPill(wx.Panel):
         palette: dict[str, wx.Colour],
         on_toggle: Callable[[str], None],
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self.tag = tag
         self._label = f"{tag} ({count})"
         self._selected = selected
