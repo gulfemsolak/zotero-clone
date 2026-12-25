@@ -17,6 +17,7 @@
 
 **Highlights**
 - Auto-fill an item from a DOI or ISBN
+- Scan a book's ISBN barcode with a phone
 - Drag and drop a PDF to create an item
 - Duplicate detection
 - Trash with restore
@@ -32,6 +33,7 @@
 - requests (Crossref and OpenLibrary APIs)
 - bibtexparser (BibTeX)
 - pypdf (PDF metadata)
+- qrcode and zxing-cpp (QR code and barcode reading for Phone Scan)
 - pytest (tests)
 
 ## 4. Setup and run
@@ -116,6 +118,7 @@ Each Task 5 feature needs one line in the main window (`from app.ui.task5 import
 
 ```python
 new_id = add_item_by_identifier(self, repo)
+open_phone_scanner(self, repo, on_added=self._refresh_keeping_edits)
 self.item_list.SetDropTarget(PdfDropTarget(self, repo, on_added=self.refresh,
                                            find_item=..., on_attach=...))
 import_pdfs_with_progress(self, repo, paths, on_added=self.refresh)
@@ -130,6 +133,14 @@ added = attach_pdf_with_dialog(self, repo, item_id)
 - `show_duplicates` opens the duplicates dialog where the user can merge items, and returns how many merges were made, so the list only needs refreshing if it is above 0.
 - `open_item_pdf` opens the item's PDF in the system's viewer (call it on item double-click or from an "Open PDF" menu item); it asks which one if there are several and shows a message if there is none or the file is missing.
 - `attach_pdf_with_dialog` lets the user choose a PDF for an item that is already in the library and returns `True` if it was attached (refresh the list then).
+
+#### Phone Scan
+
+- `open_phone_scanner` opens a window with a QR code. While it is open, `app/services/phone_bridge.py` runs a small web server on the computer; closing the window stops it.
+- The phone must be on the same Wi-Fi (or the computer on the phone's hotspot). Scan the QR code, then take a photo of the book's ISBN barcode or type an ISBN / DOI. The book is added to the library, or reported if it is already there. Windows may ask to allow Python through the firewall the first time: allow private networks.
+- The window stays open next to the main window, so `on_added(item_id)` must not close an edit form the user is filling in.
+- The address contains a random code (`http://<ip>:<port>/<code>/`) that changes every time the window is opened, so others on the same network cannot add books. If the phone says the link is no longer valid, scan the QR code again.
+- The connection is plain HTTP, so on a shared network it is not encrypted.
 
 ### Task 3 integration (for Task 2)
 

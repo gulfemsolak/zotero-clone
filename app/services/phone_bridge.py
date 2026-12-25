@@ -5,6 +5,9 @@ dependency. Supports:
   1. Camera photo upload (works over plain HTTP on local Wi-Fi / Hotspot)
   2. Live camera scanning (auto-enabled when served over HTTPS, e.g. cloudflared)
   3. Manual ISBN / DOI entry fallback
+
+Every address contains a random code that changes each time the server starts,
+so other people on the same network cannot open the page or add books.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import secrets
 import socket
 import threading
 from typing import Any
@@ -24,6 +28,10 @@ from app.services.duplicates import extract_year
 from app.services.identifiers import detect_identifier, find_doi_in_text
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MB cap for phone camera uploads
+ACCESS_CODE_LENGTH = 8
+# No 0/o or 1/l/i: the address may have to be typed by hand.
+ACCESS_CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+WRONG_CODE_MESSAGE = "This link is no longer valid. Scan the QR code on the computer again."
 
 try:
     from PIL import Image, ImageOps
@@ -50,6 +58,11 @@ def get_local_ip() -> str:
             return "127.0.0.1"
     finally:
         sock.close()
+
+
+def new_access_code() -> str:
+    """Return a random code for the scanner's address."""
+    return "".join(secrets.choice(ACCESS_CODE_ALPHABET) for _ in range(ACCESS_CODE_LENGTH))
 
 
 def _extract_identifier_from_text(raw: str) -> tuple[str | None, str]:
@@ -315,7 +328,7 @@ MOBILE_PAGE_HTML = """<!doctype html>
       manualBtn.disabled = true;
       setStatus("info", `Fetching metadata for <strong>${escapeHtml(cleaned)}</strong>…`);
       try {
-        const res = await fetch("/api/identifier", {
+        const res = await fetch("api/identifier", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ code: cleaned })
@@ -361,7 +374,7 @@ MOBILE_PAGE_HTML = """<!doctype html>
       setStatus("info", "Reading barcode and fetching book metadata…");
       try {
         const payload = await resizePhotoIfPossible(file);
-        const res = await fetch("/api/scan-image", {
+        const res = await fetch("api/scan-image", {
           method: "POST",
           headers: { "Content-Type": payload.type || "application/octet-stream" },
           body: payload
@@ -435,6 +448,20 @@ MOBILE_PAGE_HTML = """<!doctype html>
 """
 
 
+WRONG_CODE_PAGE_HTML = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phone Barcode Scanner</title>
+</head>
+<body style="font-family: sans-serif; padding: 24px;">
+  <p>{WRONG_CODE_MESSAGE}</p>
+</body>
+</html>
+"""
+
+
 class PhoneBridgeServer:
     """Background HTTP server that receives barcodes/identifiers from a phone."""
 
@@ -442,31 +469,38 @@ class PhoneBridgeServer:
         self,
         on_item_fetched: Callable[[Item, str], dict[str, Any]],
         preferred_port: int = 8765,
+        bind_address: str = "0.0.0.0",
     ) -> None:
         self._on_item_fetched = on_item_fetched
         self._preferred_port = preferred_port
+        self._bind_address = bind_address
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
-        self.host_ip: str = get_local_ip()
+        self.host_ip: str = self._reachable_ip()
         self.port: int = 0
+        self.access_code: str = ""
+
+    def _reachable_ip(self) -> str:
+        return get_local_ip() if self._bind_address == "0.0.0.0" else self._bind_address
 
     @property
     def url(self) -> str:
-        return f"http://{self.host_ip}:{self.port}"
+        return f"http://{self.host_ip}:{self.port}/{self.access_code}/"
 
     def start(self) -> str:
         """Start listening on LAN; returns the reachable URL."""
         if self._httpd is not None:
             return self.url
 
-        self.host_ip = get_local_ip()
+        self.host_ip = self._reachable_ip()
+        self.access_code = new_access_code()
         handler_cls = self._make_handler()
         try:
             self._httpd = ThreadingHTTPServer(
-                ("0.0.0.0", self._preferred_port), handler_cls
+                (self._bind_address, self._preferred_port), handler_cls
             )
         except OSError:
-            self._httpd = ThreadingHTTPServer(("0.0.0.0", 0), handler_cls)
+            self._httpd = ThreadingHTTPServer((self._bind_address, 0), handler_cls)
 
         self.port = int(self._httpd.server_address[1])
         self._thread = threading.Thread(
@@ -515,10 +549,26 @@ class PhoneBridgeServer:
 
     def _make_handler(self) -> type[BaseHTTPRequestHandler]:
         bridge = self
+        prefix = f"/{self.access_code}"
 
         class _Handler(BaseHTTPRequestHandler):
             def log_message(self, _format: str, *_args: Any) -> None:
                 return  # keep console clean
+
+            def _route(self) -> str | None:
+                """The path after the access code, or None if the code is wrong."""
+                code, slash, rest = self.path.removeprefix("/").partition("/")
+                if not secrets.compare_digest(code.encode(), bridge.access_code.encode()):
+                    return None
+                return slash + rest
+
+            def _send_html(self, status: int, page: str) -> None:
+                body = page.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
             def _send_json(self, status: int, payload: dict[str, Any]) -> None:
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -529,14 +579,19 @@ class PhoneBridgeServer:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:  # noqa: N802
-                if self.path in ("/", "/index.html"):
-                    body = MOBILE_PAGE_HTML.encode("utf-8")
-                    self.send_response(HTTPStatus.OK)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
+                route = self._route()
+                if route is None:
+                    self._send_html(HTTPStatus.FORBIDDEN, WRONG_CODE_PAGE_HTML)
+                elif route == "":
+                    # The page calls "api/..." relative to its own address,
+                    # which only works with the slash at the end.
+                    self.send_response(HTTPStatus.MOVED_PERMANENTLY)
+                    self.send_header("Location", f"{prefix}/")
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
-                    self.wfile.write(body)
-                elif self.path == "/api/ping":
+                elif route in ("/", "/index.html"):
+                    self._send_html(HTTPStatus.OK, MOBILE_PAGE_HTML)
+                elif route == "/api/ping":
                     self._send_json(HTTPStatus.OK, {"ok": True})
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
@@ -555,19 +610,32 @@ class PhoneBridgeServer:
                     )
                     return
 
+                route = self._route()
+                if route is None:
+                    # Read the upload without keeping it: closing earlier would
+                    # show the phone "connection lost" instead of our message.
+                    while length > 0 and (chunk := self.rfile.read(min(length, 65536))):
+                        length -= len(chunk)
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN, {"ok": False, "error": WRONG_CODE_MESSAGE}
+                    )
+                    return
+
                 body = self.rfile.read(length)
 
-                if self.path == "/api/identifier":
+                if route == "/api/identifier":
                     try:
                         data = json.loads(body.decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        if not isinstance(data, dict):
+                            raise ValueError("not a JSON object")
+                    except ValueError:  # also covers bad UTF-8 and bad JSON
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid JSON."})
                         return
                     status, payload = bridge._process_identifier(str(data.get("code", "")))
                     self._send_json(status, payload)
                     return
 
-                if self.path == "/api/scan-image":
+                if route == "/api/scan-image":
                     try:
                         kind, value, raw_text = decode_identifier_from_image(body)
                     except (RuntimeError, ValueError) as exc:
