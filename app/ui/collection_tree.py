@@ -11,6 +11,7 @@ from typing import Any
 
 import wx
 
+from app.ui import theme
 from app.services.attachments import empty_trash_with_files
 from app.db.text_search import fold_for_search
 from app.models import Collection, Item, SavedSearch
@@ -38,10 +39,7 @@ TYPE_CHOICES: list[tuple[str, str | None]] = [
 
 
 def _default_theme_mode() -> str:
-    try:
-        return "dark" if wx.SystemSettings.GetAppearance().IsDark() else "light"
-    except Exception:
-        return "light"
+    return theme.current_mode()
 
 
 def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
@@ -55,7 +53,7 @@ def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
             "divider": wx.Colour(52, 57, 62),
             "text": wx.Colour(238, 240, 239),
             "muted": wx.Colour(156, 163, 160),
-            "primary": wx.Colour(45, 164, 126),
+            "primary": wx.Colour(56, 184, 142),  # 4.5:1 or more on every dark surface
             "primary_soft": wx.Colour(26, 62, 51),
             "pill_bg": wx.Colour(42, 47, 51),
             "pill_hover": wx.Colour(53, 59, 64),
@@ -1449,4 +1447,4 @@ if __name__ == "__main__":
         ),
     )
     frame.Show()
-    app.MainLoop()
+    app.MainLoop()

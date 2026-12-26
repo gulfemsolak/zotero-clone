@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import wx
 
+from app.ui import theme
 from app.models import Item
 from app.services.duplicates import extract_year
 from app.services.metadata import approximate_type_name
@@ -22,11 +23,12 @@ TYPE_LABELS = {
     "conferencePaper": "Conference Paper",
     "bookSection": "Book Section",
 }
-# Muted colours that stay readable with white text in light and dark mode.
+# Muted colours that stay readable with white text in light and dark mode
+# (contrast 4.5:1 or more, checked in tests/test_theme.py).
 TYPE_COLOURS = {
     "journalArticle": wx.Colour(52, 101, 164),
-    "book": wx.Colour(78, 140, 60),
-    "webpage": wx.Colour(196, 120, 20),
+    "book": wx.Colour(70, 126, 54),
+    "webpage": wx.Colour(168, 103, 17),
     "thesis": wx.Colour(117, 80, 123),
     "conferencePaper": wx.Colour(170, 60, 90),
     "bookSection": wx.Colour(20, 120, 130),
@@ -40,7 +42,7 @@ DIFFERENT_BACKGROUND = wx.Colour(255, 236, 179)
 
 
 def _is_dark() -> bool:
-    return wx.SystemSettings.GetAppearance().IsDark()
+    return theme.current_mode() == "dark"
 
 
 def text_colour() -> wx.Colour:

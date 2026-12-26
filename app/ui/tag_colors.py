@@ -7,8 +7,10 @@ from collections.abc import Callable
 import wx
 
 from app.db.text_search import fold_for_search
+from app.ui import theme
 
-# Dark enough to be readable as text on the light list background.
+# Dark enough to be readable as text on the light list background. In dark
+# mode color_of() shows a lighter shade of the same colour (see theme.readable_on).
 TAG_COLORS: tuple[tuple[str, str], ...] = (
     ("Red", "#C0392B"),
     ("Orange", "#BF5F00"),
@@ -21,11 +23,21 @@ TAG_COLORS: tuple[tuple[str, str], ...] = (
 )
 
 
+# The list and tag backgrounds of the two palettes (main_window, collection_tree).
+_TEXT_BACKGROUNDS = {"light": wx.Colour(255, 255, 255), "dark": wx.Colour(33, 37, 40)}
+
+
 def color_of(tag: str, colors: dict[str, str]) -> wx.Colour | None:
-    """The colour of a tag in the dict from repo.get_tag_colors(), or None."""
+    """The text colour of a tag in the dict from repo.get_tag_colors(), or None.
+
+    The stored colour is what the user chose; it is shown lighter in dark mode
+    so the tag stays readable there.
+    """
     value = colors.get(fold_for_search(tag.strip()))
     colour = wx.Colour(value) if value else None
-    return colour if colour is not None and colour.IsOk() else None
+    if colour is None or not colour.IsOk():
+        return None
+    return theme.readable_on(_TEXT_BACKGROUNDS[theme.current_mode()], colour)
 
 
 def color_of_first(tags: list[str], colors: dict[str, str]) -> wx.Colour | None:

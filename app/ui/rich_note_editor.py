@@ -13,7 +13,10 @@ import wx.richtext as rt
 
 from app.services import note_format
 from app.services.note_format import BULLET, NUMBER, Paragraph, Run
+from app.ui import theme
 
+# Links read on the note background of each theme (notes_panel "surface").
+LINK_COLOURS = {"light": wx.Colour(37, 83, 138), "dark": wx.Colour(124, 178, 245)}
 LIST_INDENT = 60  # tenths of a millimetre, for the text after the bullet
 _LIST_STYLES = {
     BULLET: wx.TEXT_ATTR_BULLET_STYLE_STANDARD,
@@ -26,13 +29,40 @@ class RichNoteEditor(rt.RichTextCtrl):
 
     def __init__(self, parent: wx.Window) -> None:
         super().__init__(parent, style=wx.BORDER_NONE | wx.VSCROLL | wx.WANTS_CHARS)
-        self._link_colour = wx.Colour(37, 83, 138)
+        self._link_colour = LINK_COLOURS[theme.current_mode()]
+        self._text_colour = wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOWTEXT)
         self._loading = False
         # The system menu offers fonts and colours that a note cannot store.
         self.SetContextMenu(None)
         self.Bind(wx.EVT_TEXT_URL, self._on_link_clicked)
         self.Bind(wx.EVT_CONTEXT_MENU, self._on_context_menu)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key_down)
+
+    # --- Colours ---------------------------------------------------------------
+
+    def SetForegroundColour(self, colour: wx.Colour) -> bool:  # noqa: N802
+        """Colour the whole note, including text that is already written.
+
+        A rich text control keeps a colour per piece of text, so a new
+        foreground colour alone (a theme change) would leave the old text in
+        the old colour: black on a dark background. The note is shown again.
+        """
+        changed = super().SetForegroundColour(colour)
+        self._text_colour = wx.Colour(colour)
+        self._link_colour = LINK_COLOURS[theme.current_mode()]
+        self.SetBasicStyle(self._plain_style())
+        if not self._loading and self.GetLastPosition() > 0:
+            position, modified = self.GetInsertionPoint(), self.IsModified()
+            self.ChangeValue(self.GetValue())
+            self.SetInsertionPoint(min(position, self.GetLastPosition()))
+            if modified:
+                self.MarkDirty()
+        return changed
+
+    def _plain_style(self) -> rt.RichTextAttr:
+        style = rt.RichTextAttr()
+        style.SetTextColour(self._text_colour)
+        return style
 
     # --- Stored form ---------------------------------------------------------
 
@@ -52,7 +82,7 @@ class RichNoteEditor(rt.RichTextCtrl):
 
     def _show(self, paragraphs: list[Paragraph]) -> None:
         self.Clear()
-        self.SetDefaultStyle(rt.RichTextAttr())
+        self.SetDefaultStyle(self._plain_style())
         kinds: list[tuple[int, int, str]] = []
         for index, paragraph in enumerate(paragraphs):
             if index:

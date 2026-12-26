@@ -24,6 +24,7 @@ from app.ui.item_drag import ACTION_COLLECT, ACTION_RESTORE, ACTION_TRASH, drag_
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
 from app.ui.notes_panel import NotesPanel
 from app.ui.related_panel import RelatedPanel
+from app.ui import theme
 from app.ui.tag_colors import color_of_first
 from app.ui.undo import UndoableRepository
 from app.ui.task5 import (
@@ -112,9 +113,9 @@ def _get_ui_palette(mode: str = "light") -> dict[str, wx.Colour]:
             "divider": wx.Colour(52, 57, 62),
             "text": wx.Colour(238, 240, 239),
             "muted": wx.Colour(156, 163, 160),
-            "primary": wx.Colour(45, 164, 126),
+            "primary": wx.Colour(56, 184, 142),  # 4.5:1 or more on every dark surface
             "primary_soft": wx.Colour(26, 62, 51),
-            "primary_text": wx.Colour(255, 255, 255),
+            "primary_text": wx.Colour(12, 32, 26),  # white is only 3:1 on this green
             "danger": wx.Colour(239, 108, 101),
             "danger_soft": wx.Colour(74, 34, 34),
             "pill_bg": wx.Colour(42, 47, 51),
@@ -661,7 +662,7 @@ class MainWindow(wx.Frame):
         self._sort_desc: bool = False
         self._column_titles = ("Title", "Creator", "Year", "Type", "Publication", "File", "Date Added")
         self._suppress_selection_events: bool = False
-        self._theme_mode: str = "light"
+        self._theme_mode: str = theme.current_mode()
         self._font_scale: int = 0
         self._palette = _get_ui_palette(self._theme_mode)
         self._type_icons: dict[str, int] = {}
@@ -680,6 +681,8 @@ class MainWindow(wx.Frame):
 
         self.apply_theme(self._theme_mode)
         self.Bind(wx.EVT_CLOSE, self._on_close)
+        # The system switched between light and dark (only matters with "system").
+        self.Bind(wx.EVT_SYS_COLOUR_CHANGED, self._on_system_colours_changed)
         self.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
         note_editor = self.notes_panel.note_editor
         note_editor.Bind(wx.EVT_SET_FOCUS, self._on_note_editor_focus)
@@ -779,6 +782,19 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_MENU, lambda _e: self._adjust_font_scale(1), font_inc_mi)
         self.Bind(wx.EVT_MENU, lambda _e: self._adjust_font_scale(-1), font_dec_mi)
         self.Bind(wx.EVT_MENU, lambda _e: self._set_font_scale(0), font_reset_mi)
+        view_menu.AppendSeparator()
+        appearance_menu = wx.Menu()
+        self._appearance_items: dict[str, wx.MenuItem] = {}
+        for choice, label in (
+            ("system", "Use &System Setting"),
+            ("light", "&Light"),
+            ("dark", "&Dark"),
+        ):
+            entry = appearance_menu.AppendRadioItem(wx.ID_ANY, label)
+            self._appearance_items[choice] = entry
+            self.Bind(wx.EVT_MENU, lambda _e, c=choice: self._on_choose_appearance(c), entry)
+        self._appearance_items[theme.current_choice()].Check(True)
+        view_menu.AppendSubMenu(appearance_menu, "&Appearance")
         menubar.Append(view_menu, "&View")
 
         # Tools menu
@@ -1241,6 +1257,23 @@ class MainWindow(wx.Frame):
         self.cite_panel.apply_theme(mode)
         self.related_panel.apply_palette(p)
         self.Refresh()
+
+    def _on_choose_appearance(self, choice: str) -> None:
+        """View → Appearance: system, light or dark, remembered for the next run."""
+        mode = theme.apply_choice(choice)
+        if mode != self._theme_mode:
+            self.apply_theme(mode)
+
+    def _on_system_colours_changed(self, event: wx.SysColourChangedEvent) -> None:
+        event.Skip()
+        # After the event the system colours are up to date; recolour then.
+        wx.CallAfter(self._follow_system_theme)
+
+    def _follow_system_theme(self) -> None:
+        if self._closing or not self:
+            return
+        if theme.follow_system() and theme.current_mode() != self._theme_mode:
+            self.apply_theme(theme.current_mode())
 
     def _select_right_tab(self, index: int) -> None:
         self._right_tab_bar.set_active(index)
@@ -2460,4 +2493,4 @@ class MainWindow(wx.Frame):
                         "Export Error",
                         wx.OK | wx.ICON_ERROR,
                         self,
-                    )
+                    )

@@ -11,6 +11,7 @@ from typing import Any
 
 import wx
 
+from app.ui import theme
 from app.models import Item, Note
 from app.services.note_format import BULLET, NUMBER, plain_text
 from app.services.search import (
@@ -25,10 +26,7 @@ from app.ui.tag_colors import color_of
 
 
 def _default_theme_mode() -> str:
-    try:
-        return "dark" if wx.SystemSettings.GetAppearance().IsDark() else "light"
-    except Exception:
-        return "light"
+    return theme.current_mode()
 
 
 def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
@@ -42,9 +40,9 @@ def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
             "divider": wx.Colour(52, 57, 62),
             "text": wx.Colour(238, 240, 239),
             "muted": wx.Colour(156, 163, 160),
-            "primary": wx.Colour(45, 164, 126),
+            "primary": wx.Colour(56, 184, 142),  # 4.5:1 or more on every dark surface
             "primary_soft": wx.Colour(26, 62, 51),
-            "primary_text": wx.Colour(255, 255, 255),
+            "primary_text": wx.Colour(12, 32, 26),  # white is only 3:1 on this green
             "danger": wx.Colour(239, 108, 101),
             "danger_soft": wx.Colour(74, 34, 34),
             "pill_bg": wx.Colour(42, 47, 51),
@@ -1618,4 +1616,4 @@ if __name__ == "__main__":
 
     picker.Bind(wx.EVT_CHOICE, _on_pick)
     frame.Show()
-    app.MainLoop()
+    app.MainLoop()

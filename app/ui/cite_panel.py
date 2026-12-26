@@ -11,15 +11,13 @@ import re
 
 import wx
 
+from app.ui import theme
 from app.models import Creator, Item
 from app.services import bibliography, bibtex
 
 
 def _default_theme_mode() -> str:
-    try:
-        return "dark" if wx.SystemSettings.GetAppearance().IsDark() else "light"
-    except Exception:
-        return "light"
+    return theme.current_mode()
 
 
 def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
@@ -33,9 +31,9 @@ def _get_palette(mode: str | None = None) -> dict[str, wx.Colour]:
             "divider": wx.Colour(52, 57, 62),
             "text": wx.Colour(238, 240, 239),
             "muted": wx.Colour(156, 163, 160),
-            "primary": wx.Colour(45, 164, 126),
+            "primary": wx.Colour(56, 184, 142),  # 4.5:1 or more on every dark surface
             "primary_soft": wx.Colour(26, 62, 51),
-            "primary_text": wx.Colour(255, 255, 255),
+            "primary_text": wx.Colour(12, 32, 26),  # white is only 3:1 on this green
             "warning": wx.Colour(240, 185, 91),
             "pill_bg": wx.Colour(42, 47, 51),
             "pill_hover": wx.Colour(53, 59, 64),
@@ -473,6 +471,13 @@ class _RoundedReadOnlyBox(wx.Panel):
         p = self._palette
         self.ctrl.SetBackgroundColour(p["surface_alt"])
         self.ctrl.SetForegroundColour(p["text"])
+        # GTK and macOS keep the colours a text had when it was written, so
+        # after a theme change the old text would keep the old background.
+        self.ctrl.SetDefaultStyle(wx.TextAttr(p["text"], p["surface_alt"]))
+        text = self.ctrl.GetValue()
+        if text:
+            self.ctrl.ChangeValue("")
+            self.ctrl.ChangeValue(text)
         self.ctrl.Refresh()
 
     def _on_paint(self, _event: wx.PaintEvent) -> None:
@@ -944,4 +949,4 @@ if __name__ == "__main__":
     panel = CitePanel(frame, on_copied=lambda msg: print(f"[Clipboard] {msg}"))
     panel.set_items([demo_items[0]])
     frame.Show()
-    app.MainLoop()
+    app.MainLoop()
