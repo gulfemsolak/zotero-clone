@@ -1,6 +1,6 @@
 """Demo library for presentations: a full, organised library on first start.
 
-load_demo_library() fills an EMPTY library with the 13 references from
+load_demo_library() fills an EMPTY library with the 17 references from
 scripts/demo_data.bib (prepared by Task 4), puts them into nested collections
 and adds a few notes. It never deletes anything unless reset=True is passed.
 
@@ -34,6 +34,7 @@ DEMO_COLLECTIONS: list[tuple[str, str | None, list[str]]] = [
     ]),
     ("Machine Learning", "Thesis Research", [
         "Deep learning",
+        "Long Short-Term Memory",
         "Attention Is All You Need",
     ]),
     ("Information Theory", "Thesis Research", [
@@ -42,16 +43,19 @@ DEMO_COLLECTIONS: list[tuple[str, str | None, list[str]]] = [
     ]),
     ("Algorithms", None, [
         "A note on two problems",
+        "A method for obtaining digital signatures",
         "The Art of Computer Programming",
     ]),
     ("Software Engineering", None, [
         "The Art of Software Testing",
         "Design Patterns",
+        "Go To Statement Considered Harmful",
         "PEP 8",
     ]),
     ("Course Project", None, [
         "sqlite3",
         "Zotero",
+        "A Relational Model of Data",
         "Python ile masaüstü uygulama",
     ]),
 ]
