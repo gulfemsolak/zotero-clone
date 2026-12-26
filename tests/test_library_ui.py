@@ -30,6 +30,7 @@ def window(request):
     yield frame
     frame._closing = True
     frame.Destroy()
+    wx.Yield()  # Destroy() only queues the delete; without this every window stays alive
     repo.reset()
     app.Destroy()
 

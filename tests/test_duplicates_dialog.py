@@ -22,6 +22,7 @@ def dialog_for():
     yield build
     for dialog in dialogs:
         dialog.Destroy()
+        wx.Yield()
     repo.reset()
     app.Destroy()
 

@@ -19,6 +19,7 @@ def window():
     frame = main_window.MainWindow(repo)
     yield frame
     frame.Destroy()
+    wx.Yield()  # Destroy() only queues the delete; without this every window stays alive
     repo.reset()
     app.Destroy()
 
