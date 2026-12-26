@@ -2604,6 +2604,19 @@ class MainWindow(wx.Frame):
             font.SetPointSize(target_size)
             widget.SetFont(font)
 
+        # --- BURAYA EKLE ---
+        note_editor = getattr(self.notes_panel, "note_editor", None)
+        if note_editor is not None:
+            note_font = note_editor.GetFont()
+            note_font.SetPointSize(target_size)
+            note_editor.SetFont(note_font)
+            if hasattr(note_editor, "SetBasicStyle"):
+                attr = note_editor.GetBasicStyle()
+                attr.SetFontSize(target_size)
+                note_editor.SetBasicStyle(attr)
+                note_editor.Refresh()
+        # -------------------
+
         count_font = self._count_label.GetFont()
         count_font.SetPointSize(target_size + 1)
         self._count_label.SetFont(count_font)
@@ -2612,7 +2625,6 @@ class MainWindow(wx.Frame):
         self.Refresh()
         pct = int(round((target_size / max(1, base_size)) * 100))
         self.SetStatusText(f"Font size: {pct}%")
-
     def _on_remove_from_collection(self, collection_id: int) -> None:
         items = self._get_selected_row_items()
         ids = [it.id for it in items if it.id is not None]
