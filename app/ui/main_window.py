@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import threading
+import webbrowser
 from collections.abc import Callable
 from typing import Any
 
@@ -11,8 +13,13 @@ import wx
 
 from app.models import ITEM_TYPES, Item
 from app.services import bibtex, fulltext, ris
+from app.services.attachments import (
+    empty_trash_with_files,
+    permanently_delete_item_with_files,
+)
 from app.services.bibliography import STYLES, format_bibliography
 from app.services.duplicates import extract_year
+from app.ui import theme
 from app.ui.advanced_search import AdvancedSearchDialog
 from app.ui.cite_panel import CitePanel
 from app.ui.collection_tree import (
@@ -24,9 +31,7 @@ from app.ui.item_drag import ACTION_COLLECT, ACTION_RESTORE, ACTION_TRASH, drag_
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
 from app.ui.notes_panel import NotesPanel
 from app.ui.related_panel import RelatedPanel
-from app.ui import theme
 from app.ui.tag_colors import color_of_first
-from app.ui.undo import UndoableRepository
 from app.ui.task5 import (
     PdfDropTarget,
     add_item_by_identifier,
@@ -35,14 +40,11 @@ from app.ui.task5 import (
     import_pdfs_with_progress,
     open_item_pdf,
     open_phone_scanner,
-    show_duplicates,
     remove_pdf_with_dialog,
     replace_pdf_with_dialog,
+    show_duplicates,
 )
-from app.services.attachments import (
-    empty_trash_with_files,
-    permanently_delete_item_with_files,
-)
+from app.ui.undo import UndoableRepository
 
 DELETE_LABEL = "Move to &Trash"
 DELETE_FOREVER_LABEL = "Delete &Permanently..."
@@ -504,7 +506,7 @@ class _ActionChip(wx.Panel):
 
 
 class _RightTabBar(wx.Panel):
-    """Single-row 5-tab pill bar (Info | Notes | Tags | Collections | Cite)."""
+    """Single-row tab pill bar (Info | Notes | Tags | Collections | Related | Cite)."""
 
     def __init__(
         self,
@@ -661,6 +663,11 @@ class MainWindow(wx.Frame):
         self._sort_col: int | None = None
         self._sort_desc: bool = False
         self._column_titles = ("Title", "Creator", "Year", "Type", "Publication", "File", "Date Added")
+        self._default_col_widths: tuple[int, ...] = (200, 115, 68, 120, 105, 64, 100)
+        self._saved_col_widths: dict[int, int] = {
+            i: w for i, w in enumerate(self._default_col_widths)
+        }
+        self._hidden_cols: set[int] = set()
         self._suppress_selection_events: bool = False
         self._theme_mode: str = theme.current_mode()
         self._font_scale: int = 0
@@ -747,6 +754,13 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_MENU_OPEN, self._on_edit_menu_open)
 
         edit_menu.AppendSeparator()
+        self._quick_copy_mi = edit_menu.Append(wx.ID_ANY, "&Quick Copy Citation\tCtrl+Shift+C")
+        self.Bind(wx.EVT_MENU, self._on_quick_copy, self._quick_copy_mi)
+
+        self._duplicate_mi = edit_menu.Append(wx.ID_ANY, "D&uplicate Item")
+        self.Bind(wx.EVT_MENU, self._on_duplicate_selected, self._duplicate_mi)
+
+        edit_menu.AppendSeparator()
         find_mi = edit_menu.Append(wx.ID_FIND, "&Search Library...\tCtrl+F")
         self.Bind(wx.EVT_MENU, lambda _e: self._focus_top_search(), find_mi)
 
@@ -782,6 +796,25 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_MENU, lambda _e: self._adjust_font_scale(1), font_inc_mi)
         self.Bind(wx.EVT_MENU, lambda _e: self._adjust_font_scale(-1), font_dec_mi)
         self.Bind(wx.EVT_MENU, lambda _e: self._set_font_scale(0), font_reset_mi)
+
+        view_menu.AppendSeparator()
+        self._cols_menu = wx.Menu()
+        self._col_menu_items: dict[int, wx.MenuItem] = {}
+        for col_idx, title in enumerate(self._column_titles):
+            if col_idx == 0:
+                continue
+            mi = self._cols_menu.AppendCheckItem(wx.ID_ANY, title)
+            self.Bind(
+                wx.EVT_MENU,
+                lambda _e, c=col_idx: self._toggle_column(c),
+                mi,
+            )
+            self._col_menu_items[col_idx] = mi
+        self._cols_menu.AppendSeparator()
+        reset_cols_mi = self._cols_menu.Append(wx.ID_ANY, "Reset Columns")
+        self.Bind(wx.EVT_MENU, lambda _e: self._reset_columns(), reset_cols_mi)
+        view_menu.AppendSubMenu(self._cols_menu, "&Columns")
+
         view_menu.AppendSeparator()
         appearance_menu = wx.Menu()
         self._appearance_items: dict[str, wx.MenuItem] = {}
@@ -803,12 +836,16 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_MENU, self._on_open_pdf, self._open_pdf_mi)
 
         self._add_pdf_mi = tools_menu.Append(wx.ID_ANY, "A&dd PDF...")
+        self.Bind(wx.EVT_MENU, self._on_add_pdf, self._add_pdf_mi)
+
         self._replace_pdf_mi = tools_menu.Append(wx.ID_ANY, "Re&place PDF...")
         self.Bind(wx.EVT_MENU, self._on_replace_pdf, self._replace_pdf_mi)
 
         self._remove_pdf_mi = tools_menu.Append(wx.ID_ANY, "&Remove PDF...")
         self.Bind(wx.EVT_MENU, self._on_remove_pdf, self._remove_pdf_mi)
-        self.Bind(wx.EVT_MENU, self._on_add_pdf, self._add_pdf_mi)
+
+        self._view_online_mi = tools_menu.Append(wx.ID_ANY, "&View Online (DOI / URL)")
+        self.Bind(wx.EVT_MENU, self._on_view_online, self._view_online_mi)
 
         tools_menu.AppendSeparator()
         bib_menu = wx.Menu()
@@ -822,6 +859,8 @@ class MainWindow(wx.Frame):
         )
         menubar.Append(tools_menu, "&Tools")
         self.SetMenuBar(menubar)
+        for mi in self._col_menu_items.values():
+            mi.Check(True)
 
     def _build_layout(self) -> None:
         root_sizer = wx.BoxSizer(wx.VERTICAL)
@@ -1118,19 +1157,17 @@ class MainWindow(wx.Frame):
         self.item_list.SetBackgroundColour(p["surface"])
         self.item_list.SetForegroundColour(p["text"])
         self._setup_list_icons()
-        self.item_list.InsertColumn(0, "Title", width=200)
-        self.item_list.InsertColumn(1, "Creator", width=115)
-        self.item_list.InsertColumn(2, "Year", width=68)
-        self.item_list.InsertColumn(3, "Type", width=120)
-        self.item_list.InsertColumn(4, "Publication", width=105)
-        self.item_list.InsertColumn(5, "File", width=64)
-        self.item_list.InsertColumn(6, "Date Added", width=100)
+        for col_idx, (title, width) in enumerate(
+            zip(self._column_titles, self._default_col_widths)
+        ):
+            self.item_list.InsertColumn(col_idx, title, width=width)
 
         self.item_list.Bind(wx.EVT_LIST_ITEM_SELECTED, self._on_item_selected)
         self.item_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._on_item_deselected)
         self.item_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_open_pdf)
         self.item_list.Bind(wx.EVT_CONTEXT_MENU, self._on_list_context_menu)
         self.item_list.Bind(wx.EVT_LIST_COL_CLICK, self._on_column_click)
+        self.item_list.Bind(wx.EVT_LIST_COL_RIGHT_CLICK, self._on_column_right_click)
         self.item_list.Bind(wx.EVT_LEFT_DOWN, self._on_list_left_down)
         self.item_list.Bind(wx.EVT_MOTION, self._on_list_motion)
         self.item_list.Bind(wx.EVT_LEAVE_WINDOW, self._on_list_leave)
@@ -1409,7 +1446,11 @@ class MainWindow(wx.Frame):
 
     def _hit_file_row(self, pos: wx.Point) -> int:
         """Row whose File cell is at pos, or -1 (always -1 in the trash)."""
-        if self._in_trash or not hasattr(self.item_list, "HitTestSubItem"):
+        if (
+            self._in_trash
+            or 5 in self._hidden_cols
+            or not hasattr(self.item_list, "HitTestSubItem")
+        ):
             return -1
         row, flags, col = self.item_list.HitTestSubItem(pos)
         if (
@@ -1566,7 +1607,7 @@ class MainWindow(wx.Frame):
         self.SetStatusText(status)
         self._update_sort_ui()
 
-    # --- Sorting -----------------------------------------------------------
+    # --- Sorting & Columns -------------------------------------------------
 
     @staticmethod
     def _extract_year_int(item: Item) -> int | None:
@@ -1684,6 +1725,50 @@ class MainWindow(wx.Frame):
         else:
             self._set_sort(None, False)
 
+    def _on_column_right_click(self, _event: wx.ListEvent) -> None:
+        menu = wx.Menu()
+        for col_idx, title in enumerate(self._column_titles):
+            if col_idx == 0:
+                continue
+            mi = menu.AppendCheckItem(wx.ID_ANY, title)
+            mi.Check(col_idx not in self._hidden_cols)
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda _e, c=col_idx: self._toggle_column(c),
+                id=mi.GetId(),
+            )
+        menu.AppendSeparator()
+        mi_reset = menu.Append(wx.ID_ANY, "Reset Columns")
+        mi_reset.Enable(bool(self._hidden_cols))
+        menu.Bind(wx.EVT_MENU, lambda _e: self._reset_columns(), id=mi_reset.GetId())
+        self.item_list.PopupMenu(menu)
+        menu.Destroy()
+
+    def _toggle_column(self, col: int) -> None:
+        if col <= 0 or col >= len(self._column_titles):
+            return
+        if col in self._hidden_cols:
+            self._hidden_cols.remove(col)
+            width = self._saved_col_widths.get(col, self._default_col_widths[col])
+            self.item_list.SetColumnWidth(col, max(40, width))
+        else:
+            cur_w = self.item_list.GetColumnWidth(col)
+            if cur_w > 0:
+                self._saved_col_widths[col] = cur_w
+            self._hidden_cols.add(col)
+            self.item_list.SetColumnWidth(col, 0)
+
+        if col in self._col_menu_items:
+            self._col_menu_items[col].Check(col not in self._hidden_cols)
+
+    def _reset_columns(self) -> None:
+        self._hidden_cols.clear()
+        for col_idx, width in enumerate(self._default_col_widths):
+            self._saved_col_widths[col_idx] = width
+            self.item_list.SetColumnWidth(col_idx, width)
+            if col_idx in self._col_menu_items:
+                self._col_menu_items[col_idx].Check(True)
+
     def _update_sort_ui(self) -> None:
         count = len(self._items)
         self._count_label.SetLabel(f"{count} Item" if count == 1 else f"{count} Items")
@@ -1785,6 +1870,7 @@ class MainWindow(wx.Frame):
         has_pdf = selected is not None and selected.id in self._pdf_item_ids
         can_add_pdf = selected is not None and not has_pdf
         can_bib = has_selection and not in_trash
+        can_view_online = selected is not None and bool(self._item_online_url(selected))
 
         self._delete_mi.Enable(can_delete)
         self._restore_mi.Enable(can_restore)
@@ -1793,6 +1879,9 @@ class MainWindow(wx.Frame):
         self._add_pdf_mi.Enable(can_add_pdf)
         self._replace_pdf_mi.Enable(has_pdf)
         self._remove_pdf_mi.Enable(has_pdf)
+        self._view_online_mi.Enable(can_view_online)
+        self._quick_copy_mi.Enable(can_bib)
+        self._duplicate_mi.Enable(can_delete)
         self._bib_sub_mi.Enable(can_bib)
 
     def _on_item_saved(self, item_id: int) -> None:
@@ -1936,6 +2025,9 @@ class MainWindow(wx.Frame):
                 else:
                     mi_pdf = menu.Append(wx.ID_ANY, "Add PDF...")
                     menu.Bind(wx.EVT_MENU, self._on_add_pdf, id=mi_pdf.GetId())
+                if item is not None and self._item_online_url(item):
+                    mi_online = menu.Append(wx.ID_ANY, "View Online")
+                    menu.Bind(wx.EVT_MENU, self._on_view_online, id=mi_online.GetId())
                 menu.AppendSeparator()
             else:
                 bib_sub = wx.Menu()
@@ -1948,6 +2040,14 @@ class MainWindow(wx.Frame):
                     )
                 menu.AppendSubMenu(bib_sub, "Create Bibliography from Selection")
                 menu.AppendSeparator()
+
+            mi_qcopy = menu.Append(wx.ID_ANY, "Quick Copy Citation\tCtrl+Shift+C")
+            menu.Bind(wx.EVT_MENU, self._on_quick_copy, id=mi_qcopy.GetId())
+
+            dup_label = "Duplicate Item" if count == 1 else f"Duplicate {count} Items"
+            mi_dup = menu.Append(wx.ID_ANY, dup_label)
+            menu.Bind(wx.EVT_MENU, self._on_duplicate_selected, id=mi_dup.GetId())
+            menu.AppendSeparator()
 
             # Add to Collection submenu
             collections = self.repo.list_collections()
@@ -1990,7 +2090,7 @@ class MainWindow(wx.Frame):
                     id=mi_rem.GetId(),
                 )
 
-            # Export selected items to BibTeX
+            # Export selected items to BibTeX / RIS
             exp_label = (
                 "Export Item to BibTeX..."
                 if count == 1
@@ -2343,6 +2443,67 @@ class MainWindow(wx.Frame):
         self._select_right_tab(1)
         self.notes_panel.add_note()
 
+    # --- Quick Copy, View Online & Duplicate Item --------------------------
+
+    @staticmethod
+    def _item_online_url(item: Item | None) -> str:
+        if item is None:
+            return ""
+        url = (item.url or "").strip()
+        if url:
+            return url if "://" in url else f"https://{url}"
+        doi = (item.doi or "").strip()
+        if doi:
+            if doi.lower().startswith(("http://", "https://")):
+                return doi
+            return f"https://doi.org/{doi.removeprefix('doi:').strip()}"
+        return ""
+
+    def _on_view_online(self, _event: wx.CommandEvent | None) -> None:
+        if self._in_trash or self.item_list.GetSelectedItemCount() != 1:
+            return
+        url = self._item_online_url(self._get_selected_item())
+        if not url:
+            self.SetStatusText("Selected item has no URL or DOI.")
+            return
+        webbrowser.open(url)
+        self.SetStatusText(f"Opened {url}")
+
+    def _on_quick_copy(self, _event: wx.CommandEvent | None) -> None:
+        if self._in_trash:
+            return
+        default_style = "apa" if "apa" in STYLES else next(iter(STYLES))
+        self._on_create_bibliography(default_style)
+
+    def _on_duplicate_selected(self, _event: wx.CommandEvent | None) -> None:
+        if self._in_trash:
+            return
+        items = self._get_selected_items()
+        if not items:
+            return
+        self.notes_panel.save_pending_note()
+        new_ids: list[int] = []
+        for item in items:
+            cloned = copy.deepcopy(item)
+            cloned.id = None
+            cloned.date_added = ""
+            cloned.date_modified = ""
+            if cloned.title:
+                cloned.title = f"{cloned.title} (Copy)"
+            new_id = self.repo.add_item(cloned)
+            if new_id is not None:
+                new_ids.append(new_id)
+
+        if not new_ids:
+            return
+        if self.item_form.is_editing():
+            self._refresh_around_form()
+        else:
+            self.refresh(select_item_id=new_ids[0] if len(new_ids) == 1 else None)
+            if len(new_ids) > 1:
+                self._select_items(new_ids)
+        self.SetStatusText(f"Duplicated {len(new_ids)} item(s).")
+
     # --- Lifecycle ---------------------------------------------------------
 
     def _on_close(self, event: wx.CloseEvent) -> None:
@@ -2396,7 +2557,6 @@ class MainWindow(wx.Frame):
         self._on_top_search_changed(query)
         if answer == wx.ID_SAVE:
             self._save_search()
-
 
     def _on_char_hook(self, event: wx.KeyEvent) -> None:
         if event.ControlDown() and not event.AltDown():
