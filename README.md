@@ -11,10 +11,12 @@
 - Add, edit and delete items of 6 types: journal article, book, web page, thesis, conference paper, book section
 - Nested collections that can be moved into each other
 - Tags, with colours
-- Search and filter, also inside attached PDFs; saved searches
+- Search with filters, also inside attached PDFs; advanced search dialog; saved searches
+- Adding, opening, replacing and removing an item's PDFs
 - Bibliography output in APA, MLA, Chicago, Harvard and IEEE styles
 - BibTeX and RIS import and export
 - Undo and redo
+- Adjustable font size
 
 **Highlights**
 - Auto-fill an item from a DOI, ISBN, arXiv id or PubMed id
@@ -83,16 +85,16 @@ zotero-clone/
 | # | Module | Owns | Owner |
 |---|--------|------|-------|
 | 1 | Database layer: SQLite schema, real `repository.py`, trash, demo library, search text rule | `app/db/` | Rozerin Yaşar |
-| 2 | Main window: 3-pane layout, item edit form | `app/ui/main_window.py`,  `app/ui/item_form.py`, `app/main.py` | Melda Güngör |
-| 3 | Collections, tags, notes, search and filtering | `app/ui/` (collection tree, tag, note and search widgets), `app/services/search.py` if needed | Feyza Özdemir |
-| 4 | Bibliography (APA, IEEE), BibTeX import/export | `app/services/bibliography.py`, `app/services/bibtex.py` | İkranur Kara |
-| 5 | DOI/ISBN metadata fetch, PDF attachments and metadata extraction, open an item's PDF, duplicate detection | `app/services/identifiers.py`, `app/services/metadata.py`, `app/services/pdf.py`, `app/services/attachments.py`, `app/services/duplicates.py`, `app/ui/task5/` | Gülfem Solak |
+| 2 | Main window: 3-pane layout, item edit form | `app/ui/main_window.py`, `app/ui/item_form.py`, `app/ui/advanced_search.py`, `app/ui/undo.py`, `app/main.py` | Melda Güngör |
+| 3 | Collections, tags, notes, search and filtering | `app/ui/` (collection tree, tag, note, related items and cite widgets), `app/services/search.py`, `app/services/note_format.py` | Feyza Özdemir |
+| 4 | Bibliography (APA, MLA, Chicago, Harvard, IEEE), BibTeX and RIS import/export | `app/services/bibliography.py`, `app/services/bibtex.py`, `app/services/ris.py` | Berkay Altunbağ |
+| 5 | DOI/ISBN/arXiv/PubMed metadata fetch, PDF attachments, metadata and text extraction, open an item's PDF, duplicate detection, Phone Scan | `app/services/identifiers.py`, `app/services/metadata.py`, `app/services/pdf.py`, `app/services/attachments.py`, `app/services/fulltext.py`, `app/services/duplicates.py`, `app/services/phone_bridge.py`, `app/ui/task5/` | Gülfem Solak |
 
 Tasks 2 and 3 both work in `app/ui/`: use separate files (e.g. `main_window.py`, `item_form.py` for Task 2; `collection_tree.py`, `notes_panel.py` for Task 3).
 
 ## 7. How modules talk to each other
 
-- Everything passes `app.models` dataclasses (`Item`, `Creator`, `Collection`, `Note`, `Attachment`).
+- Everything passes `app.models` dataclasses (`Item`, `Creator`, `Collection`, `Note`, `Attachment`, `SavedSearch`).
 - Nobody touches the database directly. Use only the functions in `app.db.repository` (see their docstrings for exact behaviour).
 - The app uses the real SQLite database (`app.db.repository`), chosen by one import line in `app/main.py`.
 - `app.db.fake_repository` has exactly the same functions but keeps data in memory. Tests and standalone UI previews use it; `seed_sample_data()` fills it with 8 fixed items.
@@ -127,14 +129,17 @@ import_pdfs_with_progress(self, repo, paths, on_added=self.refresh)
 merged = show_duplicates(self, repo)
 open_item_pdf(self, repo, item_id)
 added = attach_pdf_with_dialog(self, repo, item_id)
+replaced = replace_pdf_with_dialog(self, repo, item_id)
+removed = remove_pdf_with_dialog(self, repo, item_id)
 ```
 
-- `add_item_by_identifier` opens the "Add Item by Identifier" dialog, fetches metadata for a DOI or ISBN, and returns the new item's id (or `None` if cancelled).
+- `add_item_by_identifier` opens the "Add Item by Identifier" dialog, fetches metadata for a DOI, ISBN, arXiv id or PubMed id, and returns the new item's id (or `None` if cancelled).
 - `PdfDropTarget` lets the user drop PDFs onto the item list; each one becomes an item with the PDF attached, and `on_added` refreshes the list. With `find_item(x, y)` and `on_attach(item_id, paths)`, PDFs dropped on an existing item's row are attached to that item instead (`attach_pdfs`).
 - `import_pdfs_with_progress` does the same for paths chosen in a file dialog (e.g. a File → Import PDF… menu item), showing a progress checklist.
 - `show_duplicates` opens the duplicates dialog where the user can merge items, and returns how many merges were made, so the list only needs refreshing if it is above 0.
 - `open_item_pdf` opens the item's PDF in the system's viewer (call it on item double-click or from an "Open PDF" menu item); it asks which one if there are several and shows a message if there is none or the file is missing.
 - `attach_pdf_with_dialog` lets the user choose a PDF for an item that is already in the library and returns `True` if it was attached (refresh the list then).
+- `replace_pdf_with_dialog` and `remove_pdf_with_dialog` do the same for a PDF the item already has; they ask which one if there are several.
 
 #### Phone Scan
 
@@ -170,16 +175,31 @@ self.notes_panel.save_pending_note()
 
 - `app/main.py` starts the `wx.App` and opens `MainWindow(repo)`.
 - `app/ui/main_window.py` implements the 3-pane layout (menu bar, toolbar, center item list, context menus, add/delete/restore flow) and wires Task 3 (`CollectionSidebarPanel`, `NotesPanel`) and Task 5 (`add_item_by_identifier`, `PdfDropTarget`, `import_pdfs_with_progress`, `show_duplicates`, `open_item_pdf`).
+- The right pane has four tabs: `Info` (`ItemFormPanel`), `Notes` (`NotesPanel`, with notes, tags and collections), `Cite` (`CitePanel` in `app/ui/cite_panel.py`: preview and copy citations and BibTeX for the selected items) and `Related` (`RelatedPanel` in `app/ui/related_panel.py`: items linked to the selected one).
+- `app/ui/advanced_search.py` (Edit → Advanced Search…, Ctrl+Shift+F) is a form that writes a query with the search filters below into the search box.
+- View → Increase / Decrease / Reset Font Size (Ctrl++, Ctrl+-, Ctrl+0).
 - `app/ui/item_form.py` implements `ItemFormPanel` with dynamic fields per item type (`journalArticle`, `book`, `webpage`, `thesis`, `conferencePaper`, `bookSection`), creator rows, validation, save, and revert.
 
 - `CollectionSidebarPanel` provides search, item-type filtering, the nested collection tree (`My Library`, `Unfiled Items`, `Trash`), context menus, and the tag selector; it calls `on_items_changed(items, in_trash)` whenever the active filter changes.
 - Items dragged from the item list can be dropped on the tree (`app/ui/item_drag.py`): on a collection to add them to it, on `Trash` to delete them, and from the trash on `My Library` to restore them. The sidebar calls `on_items_dropped(action, item_ids, collection_id)` and the main window makes the change.
-- `NotesPanel` is a tabbed `wx.Panel` (`Notes`, `Tags`, `Collections`) that can be placed inside the right-pane `wx.Notebook` alongside the `Info` tab; `on_tags_changed` and `on_collections_changed` keep the sidebar counts in sync.
+- `NotesPanel` is a tabbed `wx.Panel` (`Notes`, `Tags`, `Collections`) that sits in the `Notes` tab of the right-pane `wx.Notebook`; `on_tags_changed` and `on_collections_changed` keep the sidebar counts in sync.
 - `set_item(selected_item)` loads the selected item's notes, tags, and collection memberships (pass `None` when no item is selected) and auto-saves any unsaved note edits before switching.
 - `sidebar.refresh()` and `notes_panel.refresh_collections()` should be called after adding, editing, deleting, or restoring items in the main window; call `save_pending_note()` before closing the app.
+- Search filters (`app/services/search.py`) can be combined with each other and with plain words. Put values with spaces in quotes, and `-` in front of a filter to exclude its matches (e.g. `-tag:python`):
+
+  | Filter | Finds |
+  |--------|-------|
+  | `author:shannon` | items by this author or editor |
+  | `title:"deep learning"` | words in the title |
+  | `tag:python` | items with a matching tag |
+  | `type:book` | items whose type contains the word |
+  | `year:2015`, `year:>2010`, `year:1990-2020` | a year or a range of years |
+  | `has:pdf`, `has:note`, `has:doi` | items that have it; also `isbn`, `url`, `tag`, `year`, `author` |
+  | `fulltext:neuron` | words inside attached PDFs |
+
 - Standalone previews: `python -m app.ui.collection_tree` and `python -m app.ui.notes_panel`.
 
-### Task 4 – Bibliography & BibTeX
+### Task 4 – Bibliography, BibTeX & RIS
 
 - `app/services/bibliography.py`: `format_apa(item) -> str` and `format_ieee(item) -> str` return one plain-text reference; `format_reference(item, style)` does so for every style in `STYLES` (`apa`, `mla`, `chicago`, `harvard`, `ieee`); `format_bibliography(items, style)` returns a whole list (sorted alphabetically, IEEE numbered `[1]`, `[2]`, …).
 - `app/services/ris.py`: `import_ris(text)` and `export_ris(items)` do the same for RIS files as the BibTeX functions below.
@@ -188,7 +208,7 @@ self.notes_panel.save_pending_note()
 - Missing authors, dates, DOI, pages, publisher or university never raise: the APA/IEEE fallbacks are used (`(n.d.)`, title in the author position, URL instead of DOI, `[Untitled]`).
 - Read and write `.bib` files with `encoding="utf-8"`. Turkish characters are kept as they are, LaTeX escapes (`{\c{S}}`, `\&`, …) are decoded on import, and duplicate citation keys get `a`, `b`, … suffixes.
 - Works with bibtexparser 1.x and 2.x, and falls back to a built-in parser if the package is missing.
-- Main window: File → Import BibTeX… / Export BibTeX…, Tools → Copy Citation (APA) / Copy Citation (IEEE).
+- Main window: File → Import / Export BibTeX… and Import / Export RIS…, Tools → Create Bibliography from Selection (copies the list to the clipboard; also in the context menu when several items are selected), and the `Cite` tab to copy single citations.
 
 ### Task 1 – Database & demo library
 
