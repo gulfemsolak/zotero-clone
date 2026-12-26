@@ -19,6 +19,8 @@ TYPE_LABELS = {
     "book": "Book",
     "webpage": "Web Page",
     "thesis": "Thesis",
+    "conferencePaper": "Conference Paper",
+    "bookSection": "Book Section",
 }
 # Muted colours that stay readable with white text in light and dark mode.
 TYPE_COLOURS = {
@@ -26,6 +28,8 @@ TYPE_COLOURS = {
     "book": wx.Colour(78, 140, 60),
     "webpage": wx.Colour(196, 120, 20),
     "thesis": wx.Colour(117, 80, 123),
+    "conferencePaper": wx.Colour(170, 60, 90),
+    "bookSection": wx.Colour(20, 120, 130),
 }
 
 WARNING_BACKGROUND = wx.Colour(255, 243, 196)

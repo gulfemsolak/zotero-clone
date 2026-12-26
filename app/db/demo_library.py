@@ -77,8 +77,9 @@ DEMO_PDFS: list[tuple[str, str]] = [
 
 
 def library_is_empty(repo: ModuleType) -> bool:
-    """True if repo has no items (also none in the trash) and no collections."""
-    return not repo.list_items() and not repo.list_trash() and not repo.list_collections()
+    """True if repo has no items (also none in the trash), collections or standalone notes."""
+    return not (repo.list_items() or repo.list_trash() or repo.list_collections()
+                or repo.list_standalone_notes())
 
 
 def load_demo_library(

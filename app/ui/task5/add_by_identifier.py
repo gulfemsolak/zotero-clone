@@ -1,4 +1,4 @@
-"""'Add Item by Identifier' dialog: paste a DOI or ISBN, preview, add.
+"""'Add Item by Identifier' dialog: paste a DOI, ISBN, arXiv id or PMID, preview, add.
 
 Task 2 usage (one line):  new_id = add_item_by_identifier(self, repo)
 """
@@ -22,6 +22,8 @@ from app.ui.task5.formatting import (
 )
 from app.ui.task5.preview_card import PreviewCard
 
+KIND_LABELS = {"doi": "DOI", "isbn": "ISBN", "arxiv": "arXiv id", "pmid": "PubMed id"}
+
 
 def add_item_by_identifier(parent: wx.Window, repo) -> int | None:
     """Show the dialog; return the new item's id, or None if nothing was added."""
@@ -33,7 +35,7 @@ def add_item_by_identifier(parent: wx.Window, repo) -> int | None:
 
 
 class AddByIdentifierDialog(wx.Dialog):
-    """Like Zotero's magic wand: one text field that understands DOIs and ISBNs."""
+    """Like Zotero's magic wand: one text field that understands every identifier."""
 
     def __init__(self, parent: wx.Window | None, repo):
         super().__init__(parent, title="Add Item by Identifier",
@@ -51,8 +53,8 @@ class AddByIdentifierDialog(wx.Dialog):
     # --- Building the window ---------------------------------------------
 
     def _create_controls(self) -> None:
-        self.text = wx.TextCtrl(self, style=wx.TE_PROCESS_ENTER, size=(320, -1))
-        self.text.SetHint("e.g. 10.1038/nature14539 or 978-0-262-03561-3")
+        self.text = wx.TextCtrl(self, style=wx.TE_PROCESS_ENTER, size=(380, -1))
+        self.text.SetHint("e.g. 10.1038/nature14539, 978-0-262-03561-3, arXiv:1706.03762")
         self.fetch_button = wx.Button(self, label="Fetch")
         self.spinner = wx.ActivityIndicator(self)
         self.spinner.Hide()
@@ -69,7 +71,7 @@ class AddByIdentifierDialog(wx.Dialog):
             widget.Hide()
 
     def _build_layout(self) -> None:
-        prompt = wx.StaticText(self, label="Enter a DOI or ISBN:")
+        prompt = wx.StaticText(self, label="Enter a DOI, ISBN, arXiv id or PubMed id (PMID: 26017442):")
         input_row = wx.BoxSizer()
         input_row.Add(self.text, 1, wx.RIGHT | wx.ALIGN_CENTER, BORDER // 2)
         input_row.Add(self.fetch_button, 0, wx.ALIGN_CENTER)
@@ -100,7 +102,7 @@ class AddByIdentifierDialog(wx.Dialog):
     # --- Events ------------------------------------------------------------
 
     def on_text_changed(self, event: wx.CommandEvent) -> None:
-        """Live feedback while typing: is this a DOI, an ISBN or neither?"""
+        """Live feedback while typing: what kind of identifier is this?"""
         text = self.text.GetValue().strip()
         kind, _ = detect_identifier(text)
         # A preview that no longer matches the text could be added by
@@ -110,15 +112,15 @@ class AddByIdentifierDialog(wx.Dialog):
         if not text:
             self._set_detected(" ", text_colour())
         elif kind:
-            self._set_detected(f"✔ {kind.upper()} detected", ok_colour())
+            self._set_detected(f"✔ {KIND_LABELS[kind]} detected", ok_colour())
         else:
-            self._set_detected("Not a valid DOI or ISBN", error_colour())
+            self._set_detected("Not a valid DOI, ISBN, arXiv id or PMID", error_colour())
 
     def on_fetch(self, event: wx.CommandEvent) -> None:
         """Start fetching in a background thread so the window never freezes."""
         text = self.text.GetValue()
         if detect_identifier(text)[0] is None:
-            self._show_error("Please enter a valid DOI or ISBN.")
+            self._show_error("Please enter a valid DOI, ISBN, arXiv id or PMID.")
             return
         self._fetch_number += 1
         self._set_busy(True)

@@ -13,15 +13,18 @@ import wx
 
 from app.services.attachments import empty_trash_with_files
 from app.db.text_search import fold_for_search
-from app.models import Collection, Item
+from app.models import Collection, Item, SavedSearch
 from app.services.search import (
     build_collection_tree,
     filter_items,
     get_collection_item_counts,
     get_tag_counts,
+    get_descendant_collection_ids,
     get_unfiled_items,
+    query_with_tags,
 )
 from app.ui.item_drag import ItemTreeDropTarget, drop_action
+from app.ui.tag_colors import color_of, popup_color_menu
 
 TYPE_CHOICES: list[tuple[str, str | None]] = [
     ("All Types", None),
@@ -29,6 +32,8 @@ TYPE_CHOICES: list[tuple[str, str | None]] = [
     ("Book", "book"),
     ("Web Page", "webpage"),
     ("Thesis", "thesis"),
+    ("Conference Paper", "conferencePaper"),
+    ("Book Section", "bookSection"),
 ]
 
 
@@ -133,6 +138,12 @@ def _make_tree_icon(
             gc.StrokeLine(5.4, 5.6, 10.6, 5.6)
             gc.StrokeLine(5.4, 8.2, 10.6, 8.2)
             gc.StrokeLine(5.4, 10.8, 8.8, 10.8)
+
+        elif kind == "saved_search":
+            gc.SetPen(wx.Pen(stroke, 1))
+            gc.SetBrush(wx.Brush(palette["surface"]))
+            gc.DrawEllipse(2.6, 2.6, 7.6, 7.6)
+            gc.StrokeLine(9.4, 9.4, 13.4, 13.4)
 
         elif kind == "trash":
             gc.SetPen(wx.Pen(palette["icon_trash"], 1))
@@ -522,9 +533,15 @@ class _TagPill(wx.Panel):
         selected: bool,
         palette: dict[str, wx.Colour],
         on_toggle: Callable[[str], None],
+        colour: wx.Colour | None = None,
+        on_choose_colour: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self.tag = tag
+        self._colour = colour
+        if on_choose_colour is not None:
+            self.SetToolTip("Right-click to choose a colour")
+            self.Bind(wx.EVT_CONTEXT_MENU, lambda _e: on_choose_colour(tag))
         self._label = f"{tag} ({count})"
         self._selected = selected
         self._palette = palette
@@ -580,10 +597,12 @@ class _TagPill(wx.Panel):
             bg = p["pill_bg"]
             border = p["pill_border"]
             fg = p["text"]
+        if self._colour is not None:
+            border = fg = self._colour
 
         gc = wx.GraphicsContext.Create(dc)
         if gc is not None:
-            gc.SetPen(wx.Pen(border, 1))
+            gc.SetPen(wx.Pen(border, 2 if self._selected and self._colour else 1))
             gc.SetBrush(wx.Brush(bg))
             gc.DrawRoundedRectangle(0.5, 0.5, max(1, w - 1), max(1, h - 1), 6)
             gc.SetFont(self.GetFont(), fg)
@@ -608,10 +627,12 @@ class _TagCloud(wx.ScrolledWindow):
         parent: wx.Window,
         palette: dict[str, wx.Colour],
         on_toggle: Callable[[str], None],
+        on_choose_colour: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent, style=wx.VSCROLL | wx.BORDER_NONE)
         self._palette = palette
         self._on_toggle = on_toggle
+        self._on_choose_colour = on_choose_colour
         self._last_width = -1
 
         self.SetBackgroundColour(palette["surface"])
@@ -634,6 +655,7 @@ class _TagCloud(wx.ScrolledWindow):
         tag_counts: dict[str, int],
         selected_folded: set[str],
         empty_message: str = "No tags in this view.",
+        colors: dict[str, str] | None = None,
     ) -> None:
         self.Freeze()
         try:
@@ -655,6 +677,8 @@ class _TagCloud(wx.ScrolledWindow):
                         selected=is_sel,
                         palette=self._palette,
                         on_toggle=self._on_toggle,
+                        colour=color_of(tag, colors or {}),
+                        on_choose_colour=self._on_choose_colour,
                     )
                     self._wrap.Add(pill, 0, wx.RIGHT | wx.BOTTOM, 6)
         finally:
@@ -691,18 +715,22 @@ class CollectionSidebarPanel(wx.Panel):
         on_collections_changed: Callable[[], None] | None = None,
         show_search_controls: bool = True,
         on_items_dropped: Callable[[str, list[int], int | None], None] | None = None,
+        on_tag_colors_changed: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.repo = repo
         self.on_items_changed = on_items_changed
         self.on_collections_changed = on_collections_changed
         self.on_items_dropped = on_items_dropped
+        self.on_tag_colors_changed = on_tag_colors_changed
         self._show_search_controls = show_search_controls
         self._theme_mode: str = _default_theme_mode()
         self._palette = _get_palette(self._theme_mode)
 
-        self._selected_kind: str = "library"  # "library" | "collection" | "unfiled" | "trash"
+        self._selected_kind: str = "library"  # also "collection", "saved_search", "unfiled", "trash"
+        # Id of the selected collection or saved search, depending on the kind.
         self._selected_collection_id: int | None = None
+        self._dragged_collection_id: int | None = None
         self._selected_tags: dict[str, str] = {}  # folded_key -> display_name
         self._scope_tag_counts: dict[str, int] = {}
         self._rebuilding: bool = False
@@ -828,7 +856,9 @@ class CollectionSidebarPanel(wx.Panel):
         )
 
         # Pill Tag Cloud
-        self.tag_cloud = _TagCloud(self._card, p, on_toggle=self._on_tag_toggled)
+        self.tag_cloud = _TagCloud(
+            self._card, p, on_toggle=self._on_tag_toggled, on_choose_colour=self._on_choose_tag_colour
+        )
         card_sizer.Add(self.tag_cloud, 2, wx.EXPAND | wx.ALL, 10)
 
         self._card.SetSizer(card_sizer)
@@ -840,6 +870,8 @@ class CollectionSidebarPanel(wx.Panel):
 
         self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_tree_sel_changed)
         self.tree.Bind(wx.EVT_TREE_ITEM_RIGHT_CLICK, self._on_tree_right_click)
+        self.tree.Bind(wx.EVT_TREE_BEGIN_DRAG, self._on_tree_begin_drag)
+        self.tree.Bind(wx.EVT_TREE_END_DRAG, self._on_tree_end_drag)
         if self.on_items_dropped is not None:
             self.tree.SetDropTarget(
                 ItemTreeDropTarget(self.tree, self._drop_action_for, self.on_items_dropped)
@@ -882,6 +914,9 @@ class CollectionSidebarPanel(wx.Panel):
             _make_tree_icon("folder_open", self._palette)
         )
         self._icon_unfiled = img_list.Add(_make_tree_icon("unfiled", self._palette))
+        self._icon_saved_search = img_list.Add(
+            _make_tree_icon("saved_search", self._palette)
+        )
         self._icon_trash = img_list.Add(_make_tree_icon("trash", self._palette))
         self.tree.AssignImageList(img_list)
 
@@ -916,6 +951,11 @@ class CollectionSidebarPanel(wx.Panel):
                     break
         self.apply_filters()
 
+    def show_whole_library(self) -> None:
+        """Select My Library and drop the tag filter, without refreshing."""
+        self._selected_kind, self._selected_collection_id = "library", None
+        self._selected_tags.clear()
+
     def refresh(self) -> None:
         """Reload collection tree, tag counts, and emit filtered items."""
         self._rebuild_tree()
@@ -924,19 +964,25 @@ class CollectionSidebarPanel(wx.Panel):
 
     def _get_scope_items(self) -> list[Item]:
         """Return items in the currently selected tree node before tag/text filters."""
-        in_trash = self._selected_kind == "trash"
-        unfiled_only = self._selected_kind == "unfiled"
-        collection_id = (
-            self._selected_collection_id
-            if self._selected_kind == "collection"
-            else None
-        )
-        return filter_items(
-            self.repo,
-            collection_id=collection_id,
-            include_subcollections=True,
-            unfiled_only=unfiled_only,
-            in_trash=in_trash,
+        return filter_items(self.repo, **self._scope())
+
+    def _scope(self) -> dict[str, Any]:
+        """The selected tree node as arguments for filter_items."""
+        kind = self._selected_kind
+        return {
+            "collection_id": self._selected_collection_id if kind == "collection" else None,
+            "include_subcollections": True,
+            "unfiled_only": kind == "unfiled",
+            "in_trash": kind == "trash",
+            "saved_search": self._selected_saved_search(),
+        }
+
+    def _selected_saved_search(self) -> SavedSearch | None:
+        if self._selected_kind != "saved_search":
+            return None
+        return next(
+            (s for s in self.repo.list_saved_searches() if s.id == self._selected_collection_id),
+            None,
         )
 
     def refresh_tags(self) -> None:
@@ -969,7 +1015,9 @@ class CollectionSidebarPanel(wx.Panel):
         self.btn_clear_tags.SetToolTip(
             f"Clear {sel_count} selected tag(s)" if sel_count else "Clear selected tags"
         )
-        self.tag_cloud.set_tags(visible, set(self._selected_tags.keys()), empty_msg)
+        self.tag_cloud.set_tags(
+            visible, set(self._selected_tags.keys()), empty_msg, self.repo.get_tag_colors()
+        )
 
     def _get_checked_tags(self) -> list[str]:
         return list(self._selected_tags.values())
@@ -977,12 +1025,6 @@ class CollectionSidebarPanel(wx.Panel):
     def apply_filters(self) -> list[Item]:
         """Run filter_items with current UI state and notify on_items_changed."""
         in_trash = self._selected_kind == "trash"
-        unfiled_only = self._selected_kind == "unfiled"
-        collection_id = (
-            self._selected_collection_id
-            if self._selected_kind == "collection"
-            else None
-        )
         if self._show_search_controls:
             type_idx = self.type_choice.GetSelection()
             selected_type = (
@@ -999,14 +1041,11 @@ class CollectionSidebarPanel(wx.Panel):
 
         items = filter_items(
             self.repo,
-            collection_id=collection_id,
-            include_subcollections=True,
-            unfiled_only=unfiled_only,
             tags=selected_tags,
             item_type=selected_type,
             search=query,
             include_notes=True,
-            in_trash=in_trash,
+            **self._scope(),
         )
         if self.on_items_changed is not None:
             self.on_items_changed(items, in_trash)
@@ -1015,6 +1054,7 @@ class CollectionSidebarPanel(wx.Panel):
     def _rebuild_tree(self) -> None:
         self._rebuilding = True
         try:
+            self._leave_deleted_node()
             prev_kind = self._selected_kind
             prev_col_id = self._selected_collection_id
 
@@ -1057,6 +1097,15 @@ class CollectionSidebarPanel(wx.Panel):
 
             add_nodes(library_item, nodes)
 
+            for search in self.repo.list_saved_searches():
+                found = len(filter_items(self.repo, saved_search=search))
+                search_item = self.tree.AppendItem(
+                    hidden_root, f"{search.name} ({found})", image=self._icon_saved_search
+                )
+                self.tree.SetItemData(search_item, ("saved_search", search.id))
+                if prev_kind == "saved_search" and prev_col_id == search.id:
+                    item_to_select = search_item
+
             unfiled_count = len(get_unfiled_items(self.repo))
             unfiled_item = self.tree.AppendItem(
                 hidden_root,
@@ -1083,6 +1132,16 @@ class CollectionSidebarPanel(wx.Panel):
         finally:
             self._rebuilding = False
 
+    def _leave_deleted_node(self) -> None:
+        """Go back to My Library if the selected node no longer exists
+        (its collection was deleted, or undo removed it)."""
+        existing = {
+            "collection": self.repo.list_collections,
+            "saved_search": self.repo.list_saved_searches,
+        }.get(self._selected_kind)
+        if existing and all(x.id != self._selected_collection_id for x in existing()):
+            self._selected_kind, self._selected_collection_id = "library", None
+
     def _update_collection_buttons(self) -> None:
         is_col = self._selected_kind == "collection"
         can_add = self._selected_kind in ("library", "collection")
@@ -1107,12 +1166,129 @@ class CollectionSidebarPanel(wx.Panel):
         """What dropping the listed items on this tree row does (None: nothing)."""
         return drop_action(row_data[0], in_trash=self._selected_kind == "trash")
 
+    # --- Moving collections --------------------------------------------------
+
+    def _on_tree_begin_drag(self, event: wx.TreeEvent) -> None:
+        data = self.tree.GetItemData(event.GetItem()) if event.GetItem().IsOk() else None
+        if data and data[0] == "collection":
+            self._dragged_collection_id = data[1]
+            event.Allow()
+
+    def _on_tree_end_drag(self, event: wx.TreeEvent) -> None:
+        collection_id, self._dragged_collection_id = self._dragged_collection_id, None
+        data = self.tree.GetItemData(event.GetItem()) if event.GetItem().IsOk() else None
+        if collection_id is None or not data or data[0] not in ("library", "collection"):
+            return
+        # Moving rebuilds the tree, so let it finish the drag first.
+        wx.CallAfter(self.move_collection, collection_id, data[1])
+
+    def move_collection(self, collection_id: int, parent_id: int | None) -> bool:
+        """Move a collection into another one (None: to the top level)."""
+        collections = {c.id: c for c in self.repo.list_collections()}
+        if collection_id not in collections or parent_id == collections[collection_id].parent_id:
+            return False
+        if parent_id in get_descendant_collection_ids(list(collections.values()), collection_id):
+            return False  # into itself or its own subcollection
+        self.repo.move_collection(collection_id, parent_id)
+        self.refresh()
+        self._notify_collections_changed()
+        return True
+
+    def _append_move_menu(self, menu: wx.Menu, collection_id: int) -> None:
+        """Add "Move to" with every place this collection can go."""
+        collections = self.repo.list_collections()
+        own = get_descendant_collection_ids(collections, collection_id)
+        parent_id = next((c.parent_id for c in collections if c.id == collection_id), None)
+        targets: list[tuple[str, int | None]] = []
+        if parent_id is not None:
+            targets.append(("My Library (top level)", None))
+
+        def add_targets(branch: list[Any], depth: int) -> None:
+            for node in branch:
+                if node.collection.id in own:
+                    continue
+                if node.collection.id != parent_id:
+                    targets.append(("    " * depth + node.collection.name, node.collection.id))
+                add_targets(node.children, depth + 1)
+
+        add_targets(build_collection_tree(collections), 0)
+        submenu = wx.Menu()
+        for name, target in targets:
+            entry = submenu.Append(wx.ID_ANY, name.replace("&", "&&"))
+            self.Bind(
+                wx.EVT_MENU, lambda _e, t=target: self.move_collection(collection_id, t), entry
+            )
+        menu.AppendSubMenu(submenu, "Move to").Enable(bool(targets))
+
+    # --- Saved searches ------------------------------------------------------
+
+    def save_current_search(self, query: str, item_type: str | None) -> None:
+        """Ask for a name and keep this search in the sidebar."""
+        query = query_with_tags(query, self._get_checked_tags())
+        if not query and not item_type:
+            wx.MessageBox(
+                "Type a search, choose tags or an item type first.",
+                "Save Search", wx.OK | wx.ICON_INFORMATION, self)
+            return
+        name = self._ask_name("Save Search", "Name of the search:", query)
+        if name:
+            self.repo.add_saved_search(SavedSearch(name, query, item_type or ""))
+            self.refresh()
+
+    def _on_edit_saved_search(self, _event: wx.Event) -> None:
+        search = self._selected_saved_search()
+        if search is None:
+            return
+        query = self._ask_name("Edit Saved Search", "Search for:", search.query, allow_empty=True)
+        if query is not None and (query or search.item_type):
+            search.query = query
+            self.repo.update_saved_search(search)
+            self.refresh()
+
+    def _on_rename_saved_search(self, _event: wx.Event) -> None:
+        search = self._selected_saved_search()
+        name = search and self._ask_name("Rename Saved Search", "New name:", search.name)
+        if name:
+            search.name = name
+            self.repo.update_saved_search(search)
+            self.refresh()
+
+    def _on_delete_saved_search(self, _event: wx.Event) -> None:
+        # No question: no item is touched, and Undo brings the search back.
+        if self._selected_kind == "saved_search" and self._selected_collection_id is not None:
+            self.repo.delete_saved_search(self._selected_collection_id)
+            self.refresh()
+
+    def _ask_name(
+        self, title: str, prompt: str, value: str, allow_empty: bool = False
+    ) -> str | None:
+        with wx.TextEntryDialog(self, prompt, title, value=value) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return None
+            text = dialog.GetValue().strip()
+        return text if text or allow_empty else None
+
+    # --- Tag colours ---------------------------------------------------------
+
+    def _on_choose_tag_colour(self, tag: str) -> None:
+        current = self.repo.get_tag_colors().get(fold_for_search(tag.strip()))
+        popup_color_menu(self, tag, current, lambda value: self.set_tag_colour(tag, value))
+
+    def set_tag_colour(self, tag: str, value: str | None) -> None:
+        """Give a tag a colour (None: none) and repaint everything that shows it."""
+        self.repo.set_tag_color(tag, value)
+        # The pill that was clicked is replaced, so finish its event first.
+        wx.CallAfter(self._render_tag_cloud)
+        if self.on_tag_colors_changed is not None:
+            wx.CallAfter(self.on_tag_colors_changed)
+
     def _on_manage_collection_menu(self, _event: wx.Event) -> None:
         if self._selected_kind != "collection" or self._selected_collection_id is None:
             return
         menu = wx.Menu()
         item_sub = menu.Append(wx.ID_ANY, "New Subcollection...")
         item_ren = menu.Append(wx.ID_ANY, "Rename Collection...")
+        self._append_move_menu(menu, self._selected_collection_id)
         menu.AppendSeparator()
         item_del = menu.Append(wx.ID_ANY, "Delete Collection")
         self.Bind(wx.EVT_MENU, self._on_add_collection, item_sub)
@@ -1140,11 +1316,20 @@ class CollectionSidebarPanel(wx.Panel):
         elif kind == "collection":
             item_sub = menu.Append(wx.ID_ANY, "New Subcollection...")
             item_ren = menu.Append(wx.ID_ANY, "Rename Collection...")
+            self._append_move_menu(menu, data[1])
             menu.AppendSeparator()
             item_del = menu.Append(wx.ID_ANY, "Delete Collection")
             self.Bind(wx.EVT_MENU, self._on_add_collection, item_sub)
             self.Bind(wx.EVT_MENU, self._on_rename_collection, item_ren)
             self.Bind(wx.EVT_MENU, self._on_delete_collection, item_del)
+        elif kind == "saved_search":
+            item_edit = menu.Append(wx.ID_ANY, "Edit Search...")
+            item_name = menu.Append(wx.ID_ANY, "Rename...")
+            menu.AppendSeparator()
+            item_del = menu.Append(wx.ID_ANY, "Delete Saved Search")
+            self.Bind(wx.EVT_MENU, self._on_edit_saved_search, item_edit)
+            self.Bind(wx.EVT_MENU, self._on_rename_saved_search, item_name)
+            self.Bind(wx.EVT_MENU, self._on_delete_saved_search, item_del)
         elif kind == "trash":
             item_empty = menu.Append(wx.ID_ANY, "Empty Trash...")
             item_empty.Enable(len(self.repo.list_trash()) > 0)

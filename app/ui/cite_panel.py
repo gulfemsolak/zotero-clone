@@ -1,4 +1,4 @@
-"""Right-pane Cite tab: live APA 7, IEEE, and BibTeX citation & bibliography preview.
+"""Right-pane Cite tab: live citation styles (see bibliography.STYLES) and BibTeX citation & bibliography preview.
 
 Pure UI wrapper over app.services.bibliography and app.services.bibtex;
 does not modify database state or existing service contracts.
@@ -126,6 +126,10 @@ def _missing_citation_fields(item: Item) -> list[str]:
     kind = bibliography.normalize_item_type(item.item_type)
     if kind == bibliography.JOURNAL_ARTICLE and not bibliography.field_text(item, "publication"):
         missing.append("publication")
+    elif kind == bibliography.CONFERENCE_PAPER and not bibliography.field_text(item, "publication"):
+        missing.append("proceedings title")
+    elif kind == bibliography.BOOK_SECTION and not bibliography.field_text(item, "publication"):
+        missing.append("book title")
     elif kind == bibliography.BOOK and not bibliography.field_text(item, "publisher"):
         missing.append("publisher")
     elif kind == bibliography.THESIS and not bibliography.field_text(item, "university"):
@@ -308,7 +312,7 @@ class _ActionChip(wx.Panel):
 
 
 class _StyleSegmentedControl(wx.Panel):
-    """Compact segmented switcher for APA 7 | IEEE | BibTeX."""
+    """Compact segmented switcher for the citation styles and BibTeX."""
 
     def __init__(
         self,
@@ -327,7 +331,7 @@ class _StyleSegmentedControl(wx.Panel):
         font = self.GetFont()
         font.SetPointSize(max(8, font.GetPointSize() - 1))
         self.SetFont(font)
-        self.SetMinSize((self.FromDIP(186), self.FromDIP(30)))
+        self.SetMinSize((self.FromDIP(280), self.FromDIP(30)))
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
 
@@ -526,7 +530,7 @@ class CitePanel(wx.ScrolledWindow):
         empty_sizer = wx.BoxSizer(wx.VERTICAL)
         self._empty_label = wx.StaticText(
             self._empty_card,
-            label="Select one or more items to preview and copy APA 7, IEEE, or BibTeX citations.",
+            label="Select one or more items to preview and copy citations or BibTeX.",
         )
         self._empty_label.SetForegroundColour(p["muted"])
         self._empty_label.Wrap(self.FromDIP(260))
@@ -548,13 +552,14 @@ class CitePanel(wx.ScrolledWindow):
 
         self._style_toggle = _StyleSegmentedControl(
             self._card,
-            [("apa", "APA 7"), ("ieee", "IEEE"), ("bibtex", "BibTeX")],
+            [(key, name.split()[0]) for key, name in bibliography.STYLES.items()]
+            + [("bibtex", "BibTeX")],
             p,
             on_change=self._on_style_changed,
         )
         header_row.Add(self._title_lbl, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
-        header_row.Add(self._style_toggle, 0, wx.ALIGN_CENTER_VERTICAL)
         card_sizer.Add(header_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 14)
+        card_sizer.Add(self._style_toggle, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 14)
 
         self._div1 = wx.Panel(self._card, size=(-1, 1))
         self._div1.SetBackgroundColour(p["divider"])
@@ -762,24 +767,15 @@ class CitePanel(wx.ScrolledWindow):
                 self._ref_label.SetLabel("BibTeX Entries" if is_multi else "BibTeX Entry")
                 self._ref_box.set_monospace(True)
                 self._ref_box.SetMinSize((-1, self.FromDIP(185)))
-            elif style == "ieee":
+            else:
+                name = bibliography.STYLES[style]
                 if is_multi:
-                    formatted = bibliography.format_bibliography(self._items, "ieee")
-                    self._ref_label.SetLabel("IEEE Bibliography")
+                    formatted = bibliography.format_bibliography(self._items, style)
+                    self._ref_label.SetLabel(f"{name} Bibliography")
                     self._ref_box.SetMinSize((-1, self.FromDIP(185)))
                 else:
-                    formatted = bibliography.format_ieee(self._items[0])
-                    self._ref_label.SetLabel("IEEE Reference")
-                    self._ref_box.SetMinSize((-1, self.FromDIP(120)))
-                self._ref_box.set_monospace(False)
-            else:  # apa
-                if is_multi:
-                    formatted = bibliography.format_bibliography(self._items, "apa")
-                    self._ref_label.SetLabel("APA 7 Bibliography")
-                    self._ref_box.SetMinSize((-1, self.FromDIP(185)))
-                else:
-                    formatted = bibliography.format_apa(self._items[0])
-                    self._ref_label.SetLabel("APA 7 Reference")
+                    formatted = bibliography.format_reference(self._items[0], style)
+                    self._ref_label.SetLabel(f"{name} Reference")
                     self._ref_box.SetMinSize((-1, self.FromDIP(120)))
                 self._ref_box.set_monospace(False)
 
@@ -797,8 +793,11 @@ class CitePanel(wx.ScrolledWindow):
                 self._inline2_container.Hide()
                 self._intext_hint.SetLabel("")
                 self._intext_hint.Hide()
-            elif not is_multi and style == "apa":
-                paren, narr = format_apa_intext(self._items[0])
+            elif not is_multi and style != "ieee":
+                if style == "apa":
+                    paren, narr = format_apa_intext(self._items[0])
+                else:
+                    paren, narr = bibliography.format_intext(self._items[0], style)
                 self._intext_panel.Show(True)
                 self._intext_heading.SetLabel("In-Text Citation")
                 self._inline1_caption.SetLabel("Parenthetical")
@@ -808,9 +807,11 @@ class CitePanel(wx.ScrolledWindow):
                 self._inline2_box.set_monospace(False)
                 self._inline2_box.set_value(narr)
                 self._inline2_container.Show(True)
-                self._intext_hint.SetLabel("")
-                self._intext_hint.Hide()
-            elif not is_multi and style == "ieee":
+                # MLA names the page instead of the year.
+                self._intext_hint.SetLabel(
+                    "Add the page number: (Smith 12)." if style == "mla" else "")
+                self._intext_hint.Show(style == "mla")
+            elif not is_multi:  # ieee
                 self._intext_panel.Show(True)
                 self._intext_heading.SetLabel("In-Text Citation")
                 self._inline1_caption.SetLabel("Numeric marker")
@@ -920,7 +921,7 @@ class CitePanel(wx.ScrolledWindow):
             self._inline2_box.get_value(),
             self._btn_copy_inline2,
             "Copy",
-            "Copied APA narrative citation to clipboard.",
+            f"Copied {self._style.upper()} narrative citation to clipboard.",
         )
 
     def _on_destroy(self, event: wx.WindowDestroyEvent) -> None:

@@ -7,14 +7,17 @@ module as an argument so fake_repository and SQLite repository are interchangeab
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from app.db.text_search import fold_for_search
-from app.models import Collection, Item
+from app.models import Collection, Item, SavedSearch
+from app.services.note_format import plain_text
 
 _OP_PATTERN = re.compile(
-    r'(?<!\S)(-?)(author|creator|title|tag|type|year|has):(?:"([^"]+)"|(\S+))',
+    r'(?<!\S)(-?)(author|creator|title|tag|type|year|has|fulltext):(?:"([^"]+)"|(\S+))',
     re.IGNORECASE,
 )
 _YEAR_RE = re.compile(r"\b(\d{4})\b")
@@ -214,7 +217,9 @@ def _parse_search_query(query: str) -> tuple[list[tuple[bool, str, str]], str]:
     return operators, free_text
 
 
-def _matches_operator(repo: Any, item: Item, op_name: str, value: str) -> bool:
+def _matches_operator(
+    repo: Any, item: Item, op_name: str, value: str, find_in_pdfs: Callable[[str], set[int]]
+) -> bool:
     needle = fold_for_search(value.strip())
     if not needle:
         return True
@@ -242,20 +247,27 @@ def _matches_operator(repo: Any, item: Item, op_name: str, value: str) -> bool:
     if op_name == "has":
         return _matches_has_spec(repo, item, value)
 
+    if op_name == "fulltext":
+        return item.id in find_in_pdfs(value)
+
     return True
 
 
 def _matches_query(
-    repo: Any, item: Item, query: str, include_notes: bool = True
+    repo: Any,
+    item: Item,
+    query: str,
+    include_notes: bool,
+    find_in_pdfs: Callable[[str], set[int]],
 ) -> bool:
-    """Check whether item fields (and optionally its notes) match query."""
+    """Check whether item fields, its PDFs (and optionally its notes) match query."""
     stripped = query.strip()
     if not stripped:
         return True
 
     operators, free_text = _parse_search_query(stripped)
     for negated, op_name, value in operators:
-        matched = _matches_operator(repo, item, op_name, value)
+        matched = _matches_operator(repo, item, op_name, value, find_in_pdfs)
         if negated:
             matched = not matched
         if not matched:
@@ -288,9 +300,12 @@ def _matches_query(
 
     if include_notes and item.id is not None:
         for note in repo.list_notes(item.id):
-            searchable_fields.append(note.content)
+            searchable_fields.append(plain_text(note.content))
 
-    return any(needle in fold_for_search(value) for value in searchable_fields if value)
+    return (
+        any(needle in fold_for_search(value) for value in searchable_fields if value)
+        or item.id in find_in_pdfs(free_text)
+    )
 
 
 def filter_items(
@@ -304,8 +319,15 @@ def filter_items(
     search: str = "",
     include_notes: bool = True,
     in_trash: bool = False,
+    saved_search: SavedSearch | None = None,
 ) -> list[Item]:
-    """Return items filtered by scope, tags, type, search text, and trash."""
+    """Return items filtered by scope, tags, type, search text, and trash.
+
+    With saved_search the scope is what that search finds in the library; the
+    other filters then narrow it down further.
+    """
+    # Cached for this call: the same words are looked up once, not per item.
+    find_in_pdfs = lru_cache(maxsize=None)(repo.find_items_by_attachment_text)
     if in_trash:
         candidates = repo.list_trash()
     elif unfiled_only:
@@ -330,17 +352,28 @@ def filter_items(
     for item in candidates:
         if item_type and item.item_type != item_type:
             continue
+        if saved_search is not None:
+            if saved_search.item_type and item.item_type != saved_search.item_type:
+                continue
+            if not _matches_query(repo, item, saved_search.query, True, find_in_pdfs):
+                continue
         if required_tags:
             item_tags_lower = {fold_for_search(t) for t in item.tags}
             if not required_tags <= item_tags_lower:
                 continue
         if search and not _matches_query(
-            repo, item, search, include_notes=include_notes
+            repo, item, search, include_notes, find_in_pdfs
         ):
             continue
         filtered.append(item)
 
     return filtered
+
+
+def query_with_tags(query: str, tags: list[str]) -> str:
+    """Add the tags chosen in the sidebar to a query, to keep both in a saved search."""
+    parts = [query.strip()] + [f'tag:"{tag}"' for tag in tags if '"' not in tag]
+    return " ".join(part for part in parts if part)
 
 
 def add_tag_to_item(repo: Any, item_id: int, tag: str) -> list[str]:

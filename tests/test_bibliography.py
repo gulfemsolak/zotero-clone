@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import pytest
 
+from app import models
 from app.models import Creator, Item
+from app.services import bibliography
 from app.services.bibliography import (
     BOOK,
     JOURNAL_ARTICLE,
@@ -106,7 +108,10 @@ def test_type_constants_match_models():
     from app.services import bibliography
 
     assert bibliography.ITEM_TYPES is models.ITEM_TYPES
-    assert {JOURNAL_ARTICLE, BOOK, WEB_PAGE, THESIS} == set(models.ITEM_TYPES)
+    assert {
+        JOURNAL_ARTICLE, BOOK, WEB_PAGE, THESIS,
+        bibliography.CONFERENCE_PAPER, bibliography.BOOK_SECTION,
+    } == set(models.ITEM_TYPES)
 
 
 @pytest.mark.parametrize(
@@ -371,7 +376,7 @@ def test_format_bibliography_ieee_is_numbered(article, book):
 
 def test_format_bibliography_unknown_style():
     with pytest.raises(ValueError):
-        format_bibliography([], "mla")
+        format_bibliography([], "vancouver")
 
 
 def test_services_work_with_repository_output(article, book):
@@ -383,3 +388,54 @@ def test_services_work_with_repository_output(article, book):
 
     references = [format_apa(i) for i in StubRepo().list_items(tag="python")]
     assert len(references) == 2 and references[1].startswith("Öztürk")
+
+
+# --- More styles and types ---------------------------------------------------------
+
+AUTHORS = [Creator("Smith", "John Paul"), Creator("Lee", "Ann")]
+ARTICLE = Item("journalArticle", "Deep nets", AUTHORS, "2020-05-14", "Nature",
+               volume="12", issue="3", pages="45-60", doi="10.1/x")
+CHAPTER = Item("bookSection", "Chapter one",
+               AUTHORS[:1] + [Creator("Kaya", "Ali", "editor"), Creator("Öz", "Naz", "editor")],
+               "2016", "Big book", pages="7-9", publisher="Springer", place="Berlin")
+
+
+@pytest.mark.parametrize("item, style, expected", [
+    (ARTICLE, "mla", 'Smith, John Paul, and Ann Lee. "Deep nets." Nature, vol. 12, no. 3, '
+                     '14 May 2020, pp. 45–60, https://doi.org/10.1/x.'),
+    (ARTICLE, "chicago", 'Smith, John Paul, and Ann Lee. 2020. "Deep nets." Nature 12 (3): 45–60. '
+                         'https://doi.org/10.1/x.'),
+    (ARTICLE, "harvard", "Smith, J.P. and Lee, A. (2020) 'Deep nets', Nature, 12(3), pp. 45–60. "
+                         "Available at: https://doi.org/10.1/x."),
+    (CHAPTER, "apa", "Smith, J. P. (2016). Chapter one. In A. Kaya & N. Öz (Eds.), Big book "
+                     "(pp. 7–9). Springer."),
+    (CHAPTER, "ieee", 'J. P. Smith, "Chapter one," in Big book, A. Kaya and N. Öz, Eds., '
+                      'Berlin: Springer, 2016, pp. 7–9.'),
+    (CHAPTER, "mla", 'Smith, John Paul. "Chapter one." Big book, edited by Ali Kaya and Naz Öz, '
+                     'Springer, 2016, pp. 7–9.'),
+    (CHAPTER, "chicago", 'Smith, John Paul. 2016. "Chapter one." In Big book, edited by Ali Kaya '
+                         'and Naz Öz, 7–9. Berlin: Springer.'),
+    (CHAPTER, "harvard", "Smith, J.P. (2016) 'Chapter one', in Kaya, A. and Öz, N. (eds) Big book. "
+                         "Berlin: Springer, pp. 7–9."),
+])
+def test_new_styles_and_types(item, style, expected):
+    assert bibliography.format_reference(item, style) == expected
+
+
+def test_every_style_accepts_almost_empty_items_of_every_type():
+    for style in bibliography.STYLES:
+        for item_type in models.ITEM_TYPES + ("unknown",):
+            for item in (Item(item_type, ""), Item(item_type, "Why?", [Creator("Editor", "", "editor")])):
+                text = bibliography.format_reference(item, style)
+                assert text and ".." not in text and ",," not in text and " ." not in text
+
+
+def test_new_styles_sort_the_bibliography():
+    lines = format_bibliography([Item("book", "Z", [Creator("Şen")]), Item("book", "A", [Creator("Ak")])], "mla")
+    assert lines.splitlines()[0].startswith("Ak")
+
+
+def test_intext_citations():
+    assert bibliography.format_intext(ARTICLE, "mla") == ("(Smith and Lee)", "Smith and Lee")
+    assert bibliography.format_intext(ARTICLE, "chicago") == ("(Smith and Lee 2020)", "Smith and Lee (2020)")
+    assert bibliography.format_intext(ARTICLE, "harvard") == ("(Smith and Lee, 2020)", "Smith and Lee (2020)")

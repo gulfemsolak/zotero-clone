@@ -120,6 +120,11 @@ def delete_managed_file(
     target = Path(to_absolute_path(stored_path)).resolve()
     if repo is not None and _is_path_still_referenced(target, repo):
         return False
+    # The window's repository keeps the file while "Undo" could still need it
+    # (see app/ui/undo.py) and deletes it when the app closes.
+    keep_for_undo = getattr(repo, "keep_file_for_undo", None)
+    if keep_for_undo is not None and keep_for_undo(stored_path, folder):
+        return False
     try:
         if target.is_file():
             target.unlink()

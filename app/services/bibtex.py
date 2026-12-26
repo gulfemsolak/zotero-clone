@@ -19,6 +19,8 @@ import unicodedata
 from app.models import CREATOR_ROLES, Creator, Item
 from app.services.bibliography import (
     BOOK,
+    BOOK_SECTION,
+    CONFERENCE_PAPER,
     JOURNAL_ARTICLE,
     MONTH_NAMES,
     THESIS,
@@ -416,8 +418,10 @@ def _entry_to_item(entry_type: str, raw_fields: dict[str, str]) -> Item:
     get = fields.get
     if entry_type == "article":
         item_type = JOURNAL_ARTICLE
-    elif entry_type in ("inproceedings", "conference", "incollection"):
-        item_type = JOURNAL_ARTICLE
+    elif entry_type in ("inproceedings", "conference"):
+        item_type = CONFERENCE_PAPER
+    elif entry_type == "incollection":
+        item_type = BOOK_SECTION
     elif entry_type in ("book", "inbook", "booklet", "techreport", "manual", "unpublished"):
         item_type = BOOK
     elif entry_type in ("misc", "online", "electronic", "www", "webpage"):
@@ -434,6 +438,8 @@ def _entry_to_item(entry_type: str, raw_fields: dict[str, str]) -> Item:
 
     if item_type == JOURNAL_ARTICLE:
         publication = get("journal") or get("journaltitle") or get("booktitle", "")
+    elif item_type in (CONFERENCE_PAPER, BOOK_SECTION):
+        publication = get("booktitle") or get("journal", "")
     elif item_type == WEB_PAGE:
         publication = howpublished or get("organization") or get("journal", "")
     elif item_type == BOOK:
@@ -486,8 +492,8 @@ def _entry_to_item(entry_type: str, raw_fields: dict[str, str]) -> Item:
 def import_bibtex(text: str) -> list[Item]:
     """Parse BibTeX text into new (unsaved, id=None) Items.
 
-    Maps @article, @book, @misc/@online, @phdthesis/@mastersthesis to the four
-    item types. Never raises on malformed input; unreadable entries are skipped.
+    Maps @article, @book, @misc/@online, @phdthesis/@mastersthesis,
+    @inproceedings and @incollection to our item types. Never raises on malformed input; unreadable entries are skipped.
     """
     if not text or not text.strip():
         return []
@@ -544,6 +550,10 @@ def _entry_type_for(item: Item) -> str:
         return "article"
     if kind == BOOK:
         return "book"
+    if kind == CONFERENCE_PAPER:
+        return "inproceedings"
+    if kind == BOOK_SECTION:
+        return "incollection"
     if kind == THESIS:
         thesis_type = field_text(item, "thesis_type").lower()
         is_master = re.search(r"master|yüksek\s*lisans|\bm\.?\s?sc?\b|\bm\.?a\b", thesis_type)
@@ -580,6 +590,8 @@ def _entry_fields(item: Item, entry_type: str) -> list[tuple[str, str]]:
     publication = latex_escape(field_text(item, "publication"))
     if entry_type == "article":
         add("journal", publication)
+    elif entry_type in ("inproceedings", "incollection"):
+        add("booktitle", publication)
     elif entry_type == "misc":
         add("howpublished", publication)
     elif entry_type == "book":

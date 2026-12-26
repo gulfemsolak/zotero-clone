@@ -1,4 +1,5 @@
-"""Fetch bibliographic metadata for a DOI (Crossref) or an ISBN (Open Library).
+"""Fetch bibliographic metadata for a DOI (Crossref), an ISBN (Open Library),
+an arXiv id (arXiv) or a PubMed id (NCBI).
 
 Every network problem is turned into one of the exceptions below, so the UI
 can show a friendly message instead of crashing when there is no internet.
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import html
 import re
+import xml.etree.ElementTree as ElementTree
 from urllib.parse import quote
 
 import requests
@@ -17,6 +19,11 @@ from app.services.identifiers import detect_identifier, normalize_isbn
 
 CROSSREF_URL = "https://api.crossref.org/works/{doi}"
 OPENLIBRARY_URL = "https://openlibrary.org/api/books?bibkeys=ISBN:{isbn}&format=json&jscmd=data"
+ARXIV_URL = "https://export.arxiv.org/api/query?id_list={arxiv_id}"
+PUBMED_URL = ("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+              "?db=pubmed&id={pmid}&retmode=xml")
+# arXiv gives its papers DOIs that Crossref does not know.
+ARXIV_DOI_PREFIX = "10.48550/arxiv."
 # "default=false" makes Open Library answer 404 instead of a blank image.
 COVER_URL = "https://covers.openlibrary.org/b/isbn/{isbn}-M.jpg?default=false"
 
@@ -24,17 +31,18 @@ COVER_URL = "https://covers.openlibrary.org/b/isbn/{isbn}-M.jpg?default=false"
 HEADERS = {"User-Agent": "zotero-clone/0.1 (student course project)"}
 TIMEOUT_SECONDS = 10
 
-# Our app only knows 4 item types (models.ITEM_TYPES); Crossref has ~30.
+# Our app only knows 6 item types (models.ITEM_TYPES); Crossref has ~30.
 # Each Crossref type goes to the closest of ours; unknown types count as articles.
 CROSSREF_TYPES = {
-    "journal-article": "journalArticle", "proceedings-article": "journalArticle",
+    "journal-article": "journalArticle", "proceedings-article": "conferencePaper",
     "posted-content": "journalArticle",
     "book": "book", "monograph": "book", "edited-book": "book",
-    "reference-book": "book", "book-chapter": "book",
+    "reference-book": "book", "book-chapter": "bookSection",
     "dissertation": "thesis",
 }
 # These map one-to-one, so there is nothing to remember in "extra".
-EXACT_CROSSREF_TYPES = ("journal-article", "book", "dissertation")
+EXACT_CROSSREF_TYPES = (
+    "journal-article", "book", "dissertation", "proceedings-article", "book-chapter")
 # Readable names for Crossref types whose own name reads badly; the rest
 # are shown as "book-chapter" -> "Book chapter".
 CROSSREF_TYPE_NAMES = {"proceedings-article": "Conference paper", "posted-content": "Preprint"}
@@ -46,7 +54,7 @@ class MetadataError(Exception):
 
 
 class InvalidIdentifier(MetadataError):
-    """The text is neither a valid DOI nor a valid ISBN."""
+    """The text is not an identifier we know."""
 
 
 class IdentifierNotFound(MetadataError):
@@ -58,17 +66,24 @@ class NetworkError(MetadataError):
 
 
 def fetch(identifier_text: str) -> Item:
-    """Detect whether the text is a DOI or an ISBN and fetch its metadata."""
+    """Detect what kind of identifier the text is and fetch its metadata."""
     kind, value = detect_identifier(identifier_text)
     if kind == "doi":
         return fetch_by_doi(value)
     if kind == "isbn":
         return fetch_by_isbn(value)
-    raise InvalidIdentifier(f"'{identifier_text.strip()}' is not a valid DOI or ISBN.")
+    if kind == "arxiv":
+        return fetch_by_arxiv_id(value)
+    if kind == "pmid":
+        return fetch_by_pmid(value)
+    raise InvalidIdentifier(
+        f"'{identifier_text.strip()}' is not a valid DOI, ISBN, arXiv id or PMID.")
 
 
 def fetch_by_doi(doi: str) -> Item:
     """Return an unsaved Item for this DOI, using the Crossref API."""
+    if doi.lower().startswith(ARXIV_DOI_PREFIX):
+        return fetch_by_arxiv_id(doi[len(ARXIV_DOI_PREFIX):])
     data = _get_json(CROSSREF_URL.format(doi=quote(doi)), not_found_message=f"DOI {doi}")
     return item_from_crossref(data["message"])
 
@@ -81,6 +96,27 @@ def fetch_by_isbn(isbn: str) -> Item:
     if not book:
         raise IdentifierNotFound(f"No book found for ISBN {isbn}.")
     return item_from_openlibrary(book, isbn)
+
+
+def fetch_by_arxiv_id(arxiv_id: str) -> Item:
+    """Return an unsaved Item for this arXiv id, using the arXiv API."""
+    what = f"arXiv id {arxiv_id}"
+    root = _get_xml(ARXIV_URL.format(arxiv_id=quote(arxiv_id)), not_found_message=what)
+    # For an unknown id arXiv answers 200 with no entry in the list.
+    entry = root.find("atom:entry", ARXIV_NAMES)
+    if entry is None:
+        raise IdentifierNotFound(f"No record found for {what}.")
+    return item_from_arxiv(entry, arxiv_id)
+
+
+def fetch_by_pmid(pmid: str) -> Item:
+    """Return an unsaved Item for this PubMed id, using NCBI E-utilities."""
+    what = f"PMID {pmid}"
+    root = _get_xml(PUBMED_URL.format(pmid=quote(pmid)), not_found_message=what)
+    article = root.find("PubmedArticle")
+    if article is None:
+        raise IdentifierNotFound(f"No record found for {what}.")
+    return item_from_pubmed(article, pmid)
 
 
 def get_cover_url(isbn: str) -> str | None:
@@ -105,8 +141,8 @@ def fetch_cover_image(isbn: str) -> bytes | None:
     return response.content if response.status_code == 200 else None
 
 
-def _get_json(url: str, not_found_message: str) -> dict:
-    """GET a URL and return its JSON, translating failures into our exceptions."""
+def _get(url: str, not_found_message: str) -> requests.Response:
+    """GET a URL, translating failures into our exceptions."""
     try:
         response = requests.get(url, headers=HEADERS, timeout=TIMEOUT_SECONDS)
     except requests.Timeout:
@@ -117,6 +153,19 @@ def _get_json(url: str, not_found_message: str) -> dict:
         raise IdentifierNotFound(f"No record found for {not_found_message}.")
     if response.status_code != 200:
         raise NetworkError(f"The server answered with error {response.status_code}.")
+    return response
+
+
+def _get_xml(url: str, not_found_message: str) -> ElementTree.Element:
+    response = _get(url, not_found_message)
+    try:
+        return ElementTree.fromstring(response.content)
+    except ElementTree.ParseError:
+        raise NetworkError("The server sent an answer we could not read.")
+
+
+def _get_json(url: str, not_found_message: str) -> dict:
+    response = _get(url, not_found_message)
     try:
         return response.json()
     except ValueError:
@@ -146,7 +195,7 @@ def item_from_crossref(message: dict) -> Item:
         abstract=strip_tags(message.get("abstract", "")),
     )
     # For books and theses the container title is a series, not a journal.
-    if item_type == "journalArticle":
+    if item_type in ("journalArticle", "conferencePaper", "bookSection"):
         item.publication = _first(message.get("container-title"))
     if item_type == "thesis":
         item.university = _first([i.get("name", "") for i in message.get("institution", [])])
@@ -213,14 +262,101 @@ def item_from_openlibrary(book: dict, isbn: str) -> Item:
     )
 
 
-def _creator_from_full_name(name: str) -> Creator:
-    # Open Library only gives "Ian Goodfellow"; the last word is the best
-    # simple guess for the family name.
-    first, _, last = name.strip().rpartition(" ")
-    return Creator(last_name=last, first_name=first)
+# --- arXiv -----------------------------------------------------------------
+
+ARXIV_NAMES = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
+
+
+def item_from_arxiv(entry: ElementTree.Element, arxiv_id: str) -> Item:
+    """Map an entry of the arXiv answer onto our Item dataclass."""
+    def text(path: str) -> str:
+        return " ".join((entry.findtext(path, "", ARXIV_NAMES)).split())
+
+    extra = [f"arXiv: {arxiv_id}"]
+    if text("arxiv:journal_ref"):
+        extra.append(f"Published in: {text('arxiv:journal_ref')}")
+    return Item(
+        item_type="journalArticle",
+        title=text("atom:title"),
+        creators=[
+            _creator_from_full_name(" ".join(name.text.split()))
+            for name in entry.findall("atom:author/atom:name", ARXIV_NAMES) if name.text
+        ],
+        date=text("atom:published")[:10],
+        publication="arXiv",
+        doi=(text("arxiv:doi") or ARXIV_DOI_PREFIX + arxiv_id).lower(),
+        url=f"https://arxiv.org/abs/{arxiv_id}",
+        abstract=text("atom:summary"),
+        extra="\n".join(extra),
+    )
+
+
+# --- PubMed ----------------------------------------------------------------
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun",
+           "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def item_from_pubmed(record: ElementTree.Element, pmid: str) -> Item:
+    """Map a PubmedArticle element onto our Item dataclass."""
+    article = record.find("MedlineCitation/Article")
+    if article is None:
+        raise NetworkError("The server sent an answer we could not read.")
+
+    def text(path: str) -> str:
+        # itertext(): titles and abstracts may contain <i>, <sup>, ...
+        node = article.find(path)
+        return " ".join("".join(node.itertext()).split()) if node is not None else ""
+
+    creators = []
+    for author in article.findall("AuthorList/Author"):
+        name = author.findtext("LastName") or author.findtext("CollectiveName") or ""
+        if name:
+            creators.append(Creator(name, author.findtext("ForeName") or ""))
+    abstract = []
+    for part in article.findall("Abstract/AbstractText"):
+        heading, body = part.get("Label"), " ".join("".join(part.itertext()).split())
+        abstract.append(f"{heading}: {body}" if heading else body)
+    start, end = text("Pagination/StartPage"), text("Pagination/EndPage")
+    return Item(
+        item_type="journalArticle",
+        title=text("ArticleTitle").removesuffix("."),
+        creators=creators,
+        date=_pubmed_date(article.find("Journal/JournalIssue/PubDate")),
+        publication=text("Journal/Title"),
+        volume=text("Journal/JournalIssue/Volume"),
+        issue=text("Journal/JournalIssue/Issue"),
+        pages=f"{start}-{end}" if start and end else start or text("Pagination/MedlinePgn"),
+        doi=text("ELocationID[@EIdType='doi']").lower(),
+        url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+        abstract="\n".join(abstract),
+        extra=f"PMID: {pmid}",
+    )
+
+
+def _pubmed_date(node: ElementTree.Element | None) -> str:
+    """Year/Month/Day elements ("2015", "May", "28") -> "2015-05-28"."""
+    if node is None:
+        return ""
+    year = node.findtext("Year")
+    if not year:  # e.g. "2015 May-Jun"
+        return node.findtext("MedlineDate") or ""
+    month = (node.findtext("Month") or "")[:3].lower()
+    number = _MONTHS.index(month) + 1 if month in _MONTHS else int(month) if month.isdigit() else 0
+    if not number:
+        return year
+    day = node.findtext("Day") or ""
+    return f"{year}-{number:02d}" + (f"-{int(day):02d}" if day.isdigit() else "")
 
 
 # --- Small helpers ---------------------------------------------------------
+
+
+def _creator_from_full_name(name: str) -> Creator:
+    # Open Library and arXiv only give "Ian Goodfellow"; the last word is the best
+    # simple guess for the family name.
+    first, _, last = name.strip().rpartition(" ")
+    return Creator(last_name=last, first_name=first)
 
 
 def _first(values: list[str] | None) -> str:

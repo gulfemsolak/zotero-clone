@@ -1,4 +1,5 @@
-"""APA 7 and IEEE reference formatting for ``app.models.Item`` (Task 4).
+"""APA 7, MLA 9, Chicago 17 (author-date), Harvard and IEEE reference
+formatting for ``app.models.Item`` (Task 4).
 
 Pure functions: no wx, no database access. Every formatter accepts incomplete
 items (missing creators, date, DOI, pages, publisher, university, ...) and
@@ -21,7 +22,22 @@ JOURNAL_ARTICLE = "journalArticle"
 BOOK = "book"
 WEB_PAGE = "webpage"
 THESIS = "thesis"
-__all__ = ["ITEM_TYPES", "format_apa", "format_ieee", "format_bibliography", "normalize_item_type"]
+CONFERENCE_PAPER = "conferencePaper"
+BOOK_SECTION = "bookSection"
+__all__ = [
+    "ITEM_TYPES", "STYLES", "format_apa", "format_mla", "format_chicago", "format_harvard",
+    "format_ieee", "format_reference", "format_intext", "format_bibliography",
+    "normalize_item_type",
+]
+
+# Style keys and names, in the order the UI lists them.
+STYLES: dict[str, str] = {
+    "apa": "APA 7",
+    "mla": "MLA 9",
+    "chicago": "Chicago",
+    "harvard": "Harvard",
+    "ieee": "IEEE",
+}
 
 _TYPE_ALIASES = {
     "journalarticle": JOURNAL_ARTICLE,
@@ -40,6 +56,14 @@ _TYPE_ALIASES = {
     "mastersthesis": THESIS,
     "dissertation": THESIS,
     "tez": THESIS,
+    "conferencepaper": CONFERENCE_PAPER,
+    "inproceedings": CONFERENCE_PAPER,
+    "proceedingsarticle": CONFERENCE_PAPER,
+    "bildiri": CONFERENCE_PAPER,
+    "booksection": BOOK_SECTION,
+    "bookchapter": BOOK_SECTION,
+    "incollection": BOOK_SECTION,
+    "kitapbolumu": BOOK_SECTION,
 }
 
 MONTH_NAMES = (
@@ -326,6 +350,58 @@ def _apa_thesis(item: Item) -> str:
     return " ".join(parts)
 
 
+def _container_editors(item: Item) -> list[Creator]:
+    """Editors of the book or proceedings that contains the item; [] if the
+    entry already starts with them because it has no authors."""
+    return creators_by_role(item, "editor") if creators_by_role(item, "author") else []
+
+
+def _full_name(creator: Creator) -> str:
+    return f"{creator.first_name or ''} {creator.last_name or ''}".strip()
+
+
+def _joined(names: list[str], word: str = "and") -> str:
+    """'A', 'A and B', 'A, B, and C'."""
+    if len(names) <= 2:
+        return f" {word} ".join(names)
+    return ", ".join(names[:-1]) + f", {word} {names[-1]}"
+
+
+def _apa_contained(item: Item) -> str:
+    """Conference papers and book sections: ... In E. Editor (Ed.), Book (pp. 1-9)."""
+    title = _title(item)
+    head, _, title_used = _apa_head(item, title)
+    parts = [head]
+    if not title_used:
+        parts.append(_end(title))
+    editors = _container_editors(item)
+    container = field_text(item, "publication")
+    if editors:
+        label = "(Ed.)" if len(editors) == 1 else "(Eds.)"
+        names = _joined([_ieee_name(c) for c in editors], "&")
+        container = ", ".join(x for x in (f"{names} {label}", container) if x)
+    volume, pages = field_text(item, "volume"), _pages(item)
+    details = ", ".join(x for x in (
+        f"Vol. {volume}" if volume else "",
+        f"{'pp.' if _is_range(pages) else 'p.'} {pages}" if pages else "",
+    ) if x)
+    if container:
+        parts.append(_end(f"In {container}" + (f" ({details})" if details else "")))
+    elif details:
+        parts.append(f"({details}).")
+    publisher = field_text(item, "publisher")
+    if publisher:
+        parts.append(_end(publisher))
+    link = _apa_link(item)
+    if link:
+        parts.append(link)
+    return " ".join(parts)
+
+
+def _is_range(pages: str) -> bool:
+    return "–" in pages or "," in pages
+
+
 def _apa_generic(item: Item) -> str:
     title = _title(item)
     head, _, title_used = _apa_head(item, title)
@@ -349,6 +425,8 @@ def format_apa(item: Item) -> str:
         BOOK: _apa_book,
         WEB_PAGE: _apa_webpage,
         THESIS: _apa_thesis,
+        CONFERENCE_PAPER: _apa_contained,
+        BOOK_SECTION: _apa_contained,
     }.get(kind, _apa_generic)
     return formatter(item)
 
@@ -492,6 +570,28 @@ def _ieee_thesis(item: Item) -> str:
     return text
 
 
+def _ieee_contained(item: Item) -> str:
+    """Conference papers and book sections: "Title," in Book, E. Editor, Ed. ..."""
+    editors = _container_editors(item)
+    volume = field_text(item, "volume")
+    container = field_text(item, "publication")
+    place, publisher = field_text(item, "place"), field_text(item, "publisher")
+    doi = normalize_doi(field_text(item, "doi"))
+    names = _ieee_author_list([_ieee_name(c) for c in editors])
+    text = _ieee_quoted_entry(item, [
+        f"in {container}" if container else "",
+        f"vol. {volume}" if volume else "",
+        f"{names}, {'Ed.' if len(editors) == 1 else 'Eds.'}" if names else "",
+        ": ".join(x for x in (place, publisher) if x),
+        _ieee_date(field_text(item, "date")),
+        _ieee_pages(item),
+        f"doi: {doi}" if doi else "",
+    ])
+    if not doi and field_text(item, "url"):
+        text += " " + _ieee_online(item)
+    return text
+
+
 def _ieee_generic(item: Item) -> str:
     segments = [
         field_text(item, "publication") or field_text(item, "publisher"),
@@ -511,8 +611,286 @@ def format_ieee(item: Item) -> str:
         BOOK: _ieee_book,
         WEB_PAGE: _ieee_webpage,
         THESIS: _ieee_thesis,
+        CONFERENCE_PAPER: _ieee_contained,
+        BOOK_SECTION: _ieee_contained,
     }.get(kind, _ieee_generic)
     return formatter(item)
+
+
+# --------------------------------------------------------------------------- #
+# Helpers shared by MLA, Chicago and Harvard
+# --------------------------------------------------------------------------- #
+def _kind(item: Item) -> str:
+    return normalize_item_type(getattr(item, "item_type", ""))
+
+
+def _inverted_name(creator: Creator) -> str:
+    last, first = (creator.last_name or "").strip(), (creator.first_name or "").strip()
+    return f"{last}, {first}" if last and first else last or first
+
+
+def _surname(creator: Creator) -> str:
+    return (creator.last_name or "").strip() or (creator.first_name or "").strip()
+
+
+def _double_quoted(title: str) -> str:
+    """The title in quotation marks, with its closing punctuation inside."""
+    return f'"{_end(title)}"'
+
+
+def _sentences(*parts: str) -> str:
+    """Join the non-empty parts, each ending with a full stop."""
+    return " ".join(_end(part) for part in parts if part)
+
+
+def _publisher_with_place(item: Item) -> str:
+    return ": ".join(x for x in (field_text(item, "place"), field_text(item, "publisher")) if x)
+
+
+def _year_text(item: Item, missing: str) -> str:
+    year = parse_date(field_text(item, "date"))[0]
+    return str(year) if year is not None else missing
+
+
+def _day_month_year(value: str, months: tuple[str, ...] = MONTH_NAMES) -> str:
+    """'2020-05-14' -> '14 May 2020'; a date we cannot read stays as typed."""
+    year, month, day = parse_date(value)
+    if year is None:
+        return value.strip()
+    return " ".join(x for x in (
+        str(day) if day and month else "", months[month - 1] if month else "", str(year)) if x)
+
+
+# --------------------------------------------------------------------------- #
+# MLA 9
+# --------------------------------------------------------------------------- #
+_MLA_MONTHS = (
+    "Jan.", "Feb.", "Mar.", "Apr.", "May", "June",
+    "July", "Aug.", "Sept.", "Oct.", "Nov.", "Dec.",
+)
+
+
+def _mla_authors(item: Item) -> str:
+    creators, is_editor = _primary_creators(item)
+    if not creators:
+        return ""
+    names = _inverted_name(creators[0])
+    if len(creators) == 2:
+        names += f", and {_full_name(creators[1])}"
+    elif len(creators) > 2:
+        names += ", et al."
+    if is_editor:
+        names += ", editor" if len(creators) == 1 else ", editors"
+    return names
+
+
+def format_mla(item: Item) -> str:
+    """Format one item as an MLA 9 works-cited entry (plain text)."""
+    kind = _kind(item)
+    title = _title(item)
+    date = _day_month_year(field_text(item, "date"), _MLA_MONTHS)
+    pages = _pages(item)
+    pages = f"{'pp.' if _is_range(pages) else 'p.'} {pages}" if pages else ""
+    volume, issue = field_text(item, "volume"), field_text(item, "issue")
+    publisher = field_text(item, "publisher")
+    container = field_text(item, "publication")
+    doi = normalize_doi(field_text(item, "doi"))
+    link = f"https://doi.org/{doi}" if doi else field_text(item, "url")
+
+    if kind == BOOK:
+        return _sentences(
+            _mla_authors(item), title,
+            ", ".join(x for x in (publisher, _year_text(item, "")) if x), link)
+    if kind == THESIS:
+        label = {
+            "master": "Master's thesis", "phd": "PhD dissertation",
+            "other": field_text(item, "thesis_type"), "none": "Thesis",
+        }[_thesis_kind(field_text(item, "thesis_type"))]
+        return _sentences(
+            _mla_authors(item), title, _year_text(item, ""),
+            ", ".join(x for x in (field_text(item, "university"), label) if x), link)
+
+    editors = _container_editors(item) if kind in (CONFERENCE_PAPER, BOOK_SECTION) else []
+    if len(editors) > 2:
+        edited_by = f"edited by {_full_name(editors[0])} et al."
+    else:
+        edited_by = f"edited by {_joined([_full_name(c) for c in editors])}" if editors else ""
+    source = ", ".join(x for x in (
+        container, edited_by,
+        f"vol. {volume}" if volume else "", f"no. {issue}" if issue else "",
+        publisher if kind != JOURNAL_ARTICLE else "", date, pages, link) if x)
+    access = field_text(item, "access_date") if kind == WEB_PAGE else ""
+    parts = [_sentences(_mla_authors(item)), _double_quoted(title), _sentences(source)]
+    if access:
+        parts.append(f"Accessed {_day_month_year(access, _MLA_MONTHS)}.")
+    return " ".join(x for x in parts if x)
+
+
+# --------------------------------------------------------------------------- #
+# Chicago 17, author-date
+# --------------------------------------------------------------------------- #
+def _chicago_authors(item: Item) -> str:
+    creators, is_editor = _primary_creators(item)
+    if not creators:
+        return ""
+    first, others = _inverted_name(creators[0]), [_full_name(c) for c in creators[1:]]
+    if len(creators) > 10:  # Chicago lists the first seven of more than ten
+        names = ", ".join([first] + others[:6]) + ", et al."
+    elif others:
+        names = ", ".join([first] + others[:-1]) + f", and {others[-1]}"
+    else:
+        names = first
+    if is_editor:
+        names += ", ed." if len(creators) == 1 else ", eds."
+    return names
+
+
+def format_chicago(item: Item) -> str:
+    """Format one item as a Chicago author-date reference (plain text)."""
+    kind = _kind(item)
+    title = _title(item)
+    authors, year = _chicago_authors(item), _year_text(item, "n.d.")
+    quoted = _double_quoted(title) if kind != BOOK else _end(title)
+    # With no author the title moves to the front, as in APA.
+    head = [_sentences(authors, year), quoted] if authors else [quoted, _end(year)]
+    volume, issue, pages = (
+        field_text(item, "volume"), field_text(item, "issue"), _pages(item))
+    container = field_text(item, "publication")
+    link = _apa_link(item)
+
+    if kind == JOURNAL_ARTICLE:
+        source = " ".join(x for x in (container, volume, f"({issue})" if issue else "") if x)
+        body = [": ".join(x for x in (source, pages) if x)]
+    elif kind == THESIS:
+        label = {
+            "master": "Master's thesis", "phd": "PhD diss.",
+            "other": field_text(item, "thesis_type"), "none": "Thesis",
+        }[_thesis_kind(field_text(item, "thesis_type"))]
+        body = [", ".join(x for x in (label, field_text(item, "university")) if x)]
+    elif kind in (CONFERENCE_PAPER, BOOK_SECTION):
+        editors = _container_editors(item)
+        source = ", ".join(x for x in (
+            f"In {container}" if container else "",
+            f"vol. {volume}" if volume else "",
+            f"edited by {_joined([_full_name(c) for c in editors])}" if editors else "",
+            pages) if x)
+        body = [source, _publisher_with_place(item)]
+    elif kind == WEB_PAGE:
+        access = field_text(item, "access_date")
+        body = [container, f"Accessed {_format_long_date(access)}" if access else ""]
+    else:
+        body = [_publisher_with_place(item) or container]
+    return " ".join(x for x in head + [_sentences(*body), _end(link)] if x)
+
+
+# --------------------------------------------------------------------------- #
+# Harvard (as in "Cite Them Right")
+# --------------------------------------------------------------------------- #
+def _harvard_names(creators: list[Creator]) -> str:
+    names = [
+        f"{_surname(c)}, {_initials(c.first_name).replace(' ', '')}"
+        if (c.first_name or "").strip() and (c.last_name or "").strip() else _surname(c)
+        for c in creators
+    ]
+    if len(names) > 3:
+        return f"{names[0]} et al."
+    if len(names) == 3:
+        return f"{names[0]}, {names[1]} and {names[2]}"
+    return " and ".join(names)
+
+
+def format_harvard(item: Item) -> str:
+    """Format one item as a Harvard reference (plain text)."""
+    kind = _kind(item)
+    title = _title(item).rstrip(".")
+    creators, is_editor = _primary_creators(item)
+    authors = _harvard_names(creators)
+    if authors and is_editor:
+        authors += " (ed.)" if len(creators) == 1 else " (eds)"
+    year = f"({_year_text(item, 'no date')})"
+    in_quotes = kind in (JOURNAL_ARTICLE, CONFERENCE_PAPER, BOOK_SECTION)
+    shown = f"'{title}'" if in_quotes else title
+    head = f"{authors} {year} {shown}" if authors else f"{shown} {year}"
+
+    volume, issue, pages = (
+        field_text(item, "volume"), field_text(item, "issue"), _pages(item))
+    pages = f"{'pp.' if _is_range(pages) else 'p.'} {pages}" if pages else ""
+    container = field_text(item, "publication")
+    if kind == JOURNAL_ARTICLE:
+        number = volume + (f"({issue})" if issue else "")
+        text = _end(", ".join(x for x in (head, container, number, pages) if x))
+    elif kind in (CONFERENCE_PAPER, BOOK_SECTION):
+        editors = _container_editors(item)
+        label = "(ed.)" if len(editors) == 1 else "(eds)"
+        source = " ".join(x for x in (
+            f"{_harvard_names(editors)} {label}" if editors else "", container) if x)
+        first = ", ".join(x for x in (head, f"in {source}" if source else "") if x)
+        text = _sentences(
+            first, ", ".join(x for x in (_publisher_with_place(item), pages) if x))
+    elif kind == THESIS:
+        thesis_type = field_text(item, "thesis_type")
+        label = {
+            "master": "Master's thesis", "phd": "PhD thesis",
+            "other": thesis_type, "none": "Thesis",
+        }[_thesis_kind(thesis_type)]
+        text = _sentences(head, label, field_text(item, "university"))
+    elif kind == WEB_PAGE:
+        site = container if container != authors else ""
+        text = _sentences(", ".join(x for x in (head, site) if x))
+    else:
+        text = _sentences(head, _publisher_with_place(item) or container)
+    link = _apa_link(item)
+    if link:
+        text += f" Available at: {link}"
+        access = field_text(item, "access_date") if kind == WEB_PAGE else ""
+        text += f" (Accessed: {_day_month_year(access)})." if access else "."
+    return text
+
+
+# --------------------------------------------------------------------------- #
+# Any style by its key
+# --------------------------------------------------------------------------- #
+def format_reference(item: Item, style: str = "apa") -> str:
+    """Format one item in the given style, one of the keys of STYLES."""
+    return _formatter(style)(item)
+
+
+def _formatter(style: str):
+    formatters = {
+        "apa": format_apa, "mla": format_mla, "chicago": format_chicago,
+        "harvard": format_harvard, "ieee": format_ieee,
+    }
+    key = style.strip().lower()
+    if key not in formatters:
+        raise ValueError(f"Unknown citation style: {style!r} (use one of {', '.join(formatters)})")
+    return formatters[key]
+
+
+def format_intext(item: Item, style: str) -> tuple[str, str]:
+    """Return (parenthetical, narrative) in-text citations for MLA, Chicago or Harvard."""
+    creators, _ = _primary_creators(item)
+    names = [_surname(c) for c in creators]
+    if not names:
+        title = _title(item)
+        who = title if _kind(item) == BOOK else f'"{title}"'
+    elif len(names) == 1:
+        who = names[0]
+    elif len(names) == 2:
+        who = f"{names[0]} and {names[1]}"
+    elif len(names) == 3 and style != "mla":
+        who = (f"{names[0]}, {names[1]}, and {names[2]}" if style == "chicago"
+               else f"{names[0]}, {names[1]} and {names[2]}")
+    else:
+        who = f"{names[0]} et al."
+    if style == "mla":
+        return f"({who})", who
+    if style == "chicago":
+        year = _year_text(item, "n.d.")
+        return f"({who} {year})", f"{who} ({year})"
+    if style == "harvard":
+        year = _year_text(item, "no date")
+        return f"({who}, {year})", f"{who} ({year})"
+    raise ValueError(f"No author-date citation for style {style!r}")
 
 
 # --------------------------------------------------------------------------- #
@@ -533,11 +911,9 @@ def _apa_sort_key(item: Item) -> tuple[str, int, str]:
 
 
 def format_bibliography(items: Iterable[Item], style: str = "apa") -> str:
-    """Format many items: APA sorted alphabetically, IEEE numbered [1], [2], ..."""
+    """Format many items: IEEE numbered [1], [2], ..., other styles sorted alphabetically."""
     items = list(items)
-    style_key = style.strip().lower()
-    if style_key == "apa":
-        return "\n".join(format_apa(i) for i in sorted(items, key=_apa_sort_key))
-    if style_key == "ieee":
+    format_one = _formatter(style)
+    if format_one is format_ieee:
         return "\n".join(f"[{n}] {format_ieee(i)}" for n, i in enumerate(items, start=1))
-    raise ValueError(f"Unknown citation style: {style!r} (use 'apa' or 'ieee')")
+    return "\n".join(format_one(i) for i in sorted(items, key=_apa_sort_key))

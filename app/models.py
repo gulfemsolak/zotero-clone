@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-ITEM_TYPES: tuple[str, ...] = ("journalArticle", "book", "webpage", "thesis")
+ITEM_TYPES: tuple[str, ...] = (
+    "journalArticle", "book", "webpage", "thesis", "conferencePaper", "bookSection",
+)
 CREATOR_ROLES: tuple[str, ...] = ("author", "editor")
 
 
@@ -24,13 +26,14 @@ class Creator:
 
 @dataclass
 class Item:
-    """A bibliographic item (article, book, web page or thesis)."""
+    """A bibliographic item (article, book, web page, thesis, paper or chapter)."""
 
     item_type: str  # one of ITEM_TYPES
     title: str
     creators: list[Creator] = field(default_factory=list)
     date: str = ""
-    # "publication" = journal name for articles, website name for web pages.
+    # "publication" = journal name for articles, website name for web pages,
+    # proceedings title for conference papers, book title for book sections.
     publication: str = ""
     volume: str = ""
     issue: str = ""
@@ -47,6 +50,9 @@ class Item:
     extra: str = ""
     tags: list[str] = field(default_factory=list)
     id: int | None = None  # None until saved
+    # Set by the repository, e.g. "2026-12-26T14:05:09". Not part of the
+    # bibliographic data, so two items may be equal with different dates.
+    date_added: str = field(default="", compare=False)
 
 
 @dataclass
@@ -60,9 +66,13 @@ class Collection:
 
 @dataclass
 class Note:
-    """A free-text note attached to an item."""
+    """A note on an item, or a standalone note when item_id is None.
 
-    item_id: int
+    content is plain text or, for a formatted note, the HTML written by
+    app/services/note_format.py. Use note_format.plain_text() to read it.
+    """
+
+    item_id: int | None
     content: str
     id: int | None = None
 
@@ -74,4 +84,14 @@ class Attachment:
     item_id: int
     file_path: str
     title: str = ""
+    id: int | None = None
+
+
+@dataclass
+class SavedSearch:
+    """A search kept in the sidebar; it is run again every time it is opened."""
+
+    name: str
+    query: str  # same syntax as the search box, e.g. "author:smith year:>2010"
+    item_type: str = ""  # one of ITEM_TYPES, or "" for all types
     id: int | None = None
