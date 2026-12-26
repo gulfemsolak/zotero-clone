@@ -83,19 +83,19 @@ def test_crossref_abstract_tags_are_stripped(fake_get):
     assert len(item.creators) == 26
 
 
-def test_proceedings_article_maps_to_journal_article_and_keeps_type(fake_get):
+def test_proceedings_article_maps_to_conference_paper(fake_get):
     fake_get(FakeResponse(data=load("crossref_resnet_proceedings.json")))
     item = metadata.fetch_by_doi("10.1109/cvpr.2016.90")
 
-    assert item.item_type == "journalArticle"
-    assert item.extra == "Crossref type: proceedings-article"
+    assert item.item_type == "conferencePaper"
+    assert item.extra == ""
     assert item.date == "2016-06"
     assert item.publication.startswith("2016 IEEE Conference on Computer Vision")
 
 
 @pytest.mark.parametrize(
     "crossref_type, expected",
-    [("book-chapter", "book"), ("monograph", "book"), ("dissertation", "thesis"),
+    [("book-chapter", "bookSection"), ("monograph", "book"), ("dissertation", "thesis"),
      ("dataset", "journalArticle"), ("book", "book")],
 )
 def test_every_crossref_type_maps_to_a_known_item_type(crossref_type, expected):
@@ -175,3 +175,43 @@ def test_approximate_type_name_for_mapped_crossref_types():
 def test_approximate_type_name_is_empty_for_exact_or_other_items():
     assert metadata.approximate_type_name(Item("journalArticle", "T")) == ""
     assert metadata.approximate_type_name(Item("book", "T", extra="Signed copy")) == ""
+
+
+# --- arXiv and PubMed ------------------------------------------------------------
+
+
+def test_arxiv_mapping(fake_get):
+    calls = fake_get(FakeResponse(content=(FIXTURES / "arxiv_attention.xml").read_bytes()))
+    for text in ("arXiv:1706.03762v5", "10.48550/arXiv.1706.03762"):
+        item = metadata.fetch(text)
+        assert calls[-1]["url"].endswith("id_list=1706.03762")
+    assert item.item_type == "journalArticle" and item.title == "Attention Is All You Need"
+    assert [c.last_name for c in item.creators][:2] == ["Vaswani", "Shazeer"]
+    assert item.creators[5].first_name == "Aidan N."
+    assert (item.date, item.publication) == ("2017-06-12", "arXiv")
+    assert item.doi == "10.48550/arxiv.1706.03762"
+    assert item.extra == "arXiv: 1706.03762" and item.abstract.startswith("The dominant")
+
+
+def test_pubmed_mapping(fake_get):
+    calls = fake_get(FakeResponse(content=(FIXTURES / "pubmed_deep_learning.xml").read_bytes()))
+    item = metadata.fetch("PMID: 26017442")
+    assert "id=26017442&" in calls[0]["url"]
+    assert (item.title, item.publication) == ("Deep learning", "Nature")
+    assert [(c.last_name, c.first_name) for c in item.creators] == [
+        ("LeCun", "Yann"), ("Bengio", "Yoshua"), ("Hinton", "Geoffrey")]
+    assert (item.date, item.volume, item.issue, item.pages) == ("2015-05-28", "521", "7553", "436-444")
+    assert item.doi == "10.1038/nature14539" and item.extra == "PMID: 26017442"
+
+
+@pytest.mark.parametrize("text, answer", [
+    ("arXiv:2401.99999", b"<feed xmlns='http://www.w3.org/2005/Atom'/>"),
+    ("PMID 99999999", b"<PubmedArticleSet></PubmedArticleSet>"),
+])
+def test_unknown_arxiv_id_or_pmid(fake_get, text, answer):
+    fake_get(FakeResponse(content=answer))
+    with pytest.raises(IdentifierNotFound):
+        metadata.fetch(text)
+    fake_get(FakeResponse(content=b"<html><p>busy"))
+    with pytest.raises(NetworkError):
+        metadata.fetch(text)

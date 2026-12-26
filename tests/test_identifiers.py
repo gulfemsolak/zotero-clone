@@ -76,3 +76,19 @@ def test_finds_doi_with_internal_brackets_in_text():
 
 def test_no_doi_in_text_returns_none():
     assert find_doi_in_text("No identifier here, only 10.5 percent.") is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("1706.03762", ("arxiv", "1706.03762")),
+    ("arXiv: 1706.03762v7", ("arxiv", "1706.03762")),
+    ("https://arxiv.org/pdf/1706.03762v7.pdf", ("arxiv", "1706.03762")),
+    ("hep-th/9901001", ("arxiv", "hep-th/9901001")),
+    ("arxiv.org/abs/math.GT/0309136", ("arxiv", "math.GT/0309136")),
+    ("PMID: 26017442", ("pmid", "26017442")),
+    ("https://pubmed.ncbi.nlm.nih.gov/26017442/", ("pmid", "26017442")),
+    ("26017442", (None, "")),  # could be anything
+    ("1713.03762", (None, "")),  # there is no month 13
+    ("10.48550/arXiv.1706.03762", ("doi", "10.48550/arxiv.1706.03762")),
+])
+def test_arxiv_ids_and_pmids(text, expected):
+    assert detect_identifier(text) == expected

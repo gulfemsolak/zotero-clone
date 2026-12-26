@@ -16,7 +16,7 @@ def load_demo():
 def test_demo_file_has_all_four_types():
     items = load_demo()
     assert len(items) >= 12
-    assert {i.item_type for i in items} == {"journalArticle", "book", "webpage", "thesis"}
+    assert {i.item_type for i in items} >= {"journalArticle", "book", "webpage", "thesis"}
 
 
 def test_demo_file_has_turkish_text_and_no_latex_left():

@@ -12,6 +12,7 @@ from typing import Any
 import wx
 
 from app.models import Item, Note
+from app.services.note_format import BULLET, NUMBER, plain_text
 from app.services.search import (
     add_tag_to_item,
     build_collection_tree,
@@ -19,6 +20,8 @@ from app.services.search import (
     remove_tag_from_item,
     set_item_collections,
 )
+from app.ui.rich_note_editor import RichNoteEditor
+from app.ui.tag_colors import color_of
 
 
 def _default_theme_mode() -> str:
@@ -245,14 +248,17 @@ class _ActionChip(wx.Panel):
 
 
 class _RoundedInputFrame(wx.Panel):
-    """Soft rounded border container around a borderless wx.TextCtrl."""
+    """Soft rounded border container around a borderless text control.
+
+    make_ctrl(parent) can create another control than the default wx.TextCtrl.
+    """
 
     def __init__(
         self,
         parent: wx.Window,
         palette: dict[str, wx.Colour],
         *,
-        multiline: bool = False,
+        make_ctrl: Callable[[wx.Window], wx.Window] | None = None,
         style: int = 0,
         padding: int = 7,
         radius: int = 8,
@@ -264,11 +270,10 @@ class _RoundedInputFrame(wx.Panel):
         self._active = True
 
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
-        ctrl_style = wx.BORDER_NONE | style
-        if multiline:
-            ctrl_style |= wx.TE_MULTILINE
-
-        self.ctrl = wx.TextCtrl(self, style=ctrl_style)
+        if make_ctrl is not None:
+            self.ctrl = make_ctrl(self)
+        else:
+            self.ctrl = wx.TextCtrl(self, style=wx.BORDER_NONE | style)
         self._apply_ctrl_colors()
 
         sizer = wx.BoxSizer(wx.VERTICAL)
@@ -843,9 +848,11 @@ class _RemovableTagPill(wx.Panel):
         editable: bool,
         palette: dict[str, wx.Colour],
         on_remove: Callable[[str], None],
+        colour: wx.Colour | None = None,
     ) -> None:
         super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE)
         self.tag = tag
+        self._colour = colour
         self._editable = editable
         self._palette = palette
         self._on_remove = on_remove
@@ -896,8 +903,8 @@ class _RemovableTagPill(wx.Panel):
             fg = p["danger"]
         else:
             bg = p["pill_bg"]
-            border = p["pill_border"]
-            fg = p["text"]
+            border = self._colour or p["pill_border"]
+            fg = self._colour or p["text"]
 
         gc = wx.GraphicsContext.Create(dc)
         if gc is not None:
@@ -948,7 +955,11 @@ class _ItemTagCloud(wx.ScrolledWindow):
         self.Refresh()
 
     def set_tags(
-        self, tags: list[str], editable: bool, empty_message: str
+        self,
+        tags: list[str],
+        editable: bool,
+        empty_message: str,
+        colors: dict[str, str] | None = None,
     ) -> None:
         self.Freeze()
         try:
@@ -968,6 +979,7 @@ class _ItemTagCloud(wx.ScrolledWindow):
                         editable=editable,
                         palette=self._palette,
                         on_remove=self._on_remove,
+                        colour=color_of(tag, colors or {}),
                     )
                     self._wrap.Add(pill, 0, wx.RIGHT | wx.BOTTOM, 6)
         finally:
@@ -1045,6 +1057,7 @@ class NotesPanel(wx.Panel):
 
         self._current_item: Item | None = None
         self._read_only: bool = False
+        self._no_item_hint: str = ""
         self._notes: list[Note] = []
         self._active_note_index: int = -1
         self._note_dirty: bool = False
@@ -1108,9 +1121,26 @@ class NotesPanel(wx.Panel):
         )
 
         self._note_editor_frame = _RoundedInputFrame(
-            card, p, multiline=True, padding=8, radius=8
+            card, p, make_ctrl=RichNoteEditor, padding=8, radius=8
         )
-        self.note_editor = self._note_editor_frame.ctrl
+        self.note_editor: RichNoteEditor = self._note_editor_frame.ctrl
+
+        self._format_buttons: list[_ActionChip] = []
+        format_row = wx.BoxSizer(wx.HORIZONTAL)
+        for label, command, tip in (
+            ("B", "bold", "Bold (Ctrl+B)"),
+            ("I", "italic", "Italic (Ctrl+I)"),
+            ("U", "underline", "Underline (Ctrl+U)"),
+            ("• List", BULLET, "Bulleted list"),
+            ("1. List", NUMBER, "Numbered list"),
+            ("Link", "link", "Link (Ctrl+K)"),
+        ):
+            button = _ActionChip(card, label, p, variant="neutral", pad_x=9, pad_y=4)
+            button.SetToolTip(tip)
+            button.Bind(wx.EVT_BUTTON, lambda _e, c=command: self.note_editor.apply(c))
+            self._format_buttons.append(button)
+            format_row.Add(button, 0, wx.RIGHT, 4)
+        sizer.Add(format_row, 0, wx.LEFT | wx.RIGHT | wx.TOP, 12)
         sizer.Add(self._note_editor_frame, 2, wx.EXPAND | wx.ALL, 12)
 
         footer = wx.BoxSizer(wx.HORIZONTAL)
@@ -1166,7 +1196,7 @@ class NotesPanel(wx.Panel):
 
         controls = wx.BoxSizer(wx.HORIZONTAL)
         self._tag_input_frame = _RoundedInputFrame(
-            card, p, multiline=False, style=wx.TE_PROCESS_ENTER, padding=5, radius=7
+            card, p, style=wx.TE_PROCESS_ENTER, padding=5, radius=7
         )
         self.tag_input = self._tag_input_frame.ctrl
         self.tag_input.SetHint("+ Add tag...")
@@ -1251,6 +1281,7 @@ class NotesPanel(wx.Panel):
             self.btn_del_note,
             self.btn_save_note,
             self.btn_add_tag,
+            *self._format_buttons,
         ):
             btn.set_palette(p)
 
@@ -1262,13 +1293,24 @@ class NotesPanel(wx.Panel):
         self._render_item_tags()
         self.Refresh()
 
+    def is_editing_note(self) -> bool:
+        """True if the open note has unsaved text or is being typed in."""
+        return self._note_dirty or self.note_editor.HasFocus()
+
     def save_pending_note(self) -> None:
         """Persist any unsaved edits in the currently open note."""
         self._save_active_note(reload_list=True)
 
-    def set_item(self, item: Item | None, read_only: bool = False) -> None:
-        """Load notes, tags, and collections for item (auto-saving pending note)."""
+    def set_item(
+        self, item: Item | None, read_only: bool = False, no_item_hint: str = ""
+    ) -> None:
+        """Load notes, tags, and collections for item (auto-saving pending note).
+
+        Without an item the Notes tab holds the standalone notes, unless
+        no_item_hint says what to do instead (e.g. several items are selected).
+        """
         self._save_active_note(reload_list=False)
+        self._no_item_hint = no_item_hint
 
         in_trash = False
         if item is not None and item.id is not None and hasattr(self.repo, "list_trash"):
@@ -1286,7 +1328,10 @@ class NotesPanel(wx.Panel):
         self._read_only = has_item and (read_only or in_trash)
         editable = has_item and not self._read_only
 
-        self.btn_add_note.Enable(editable)
+        self.btn_add_note.Enable(editable or self._shows_standalone_notes())
+        self._notes_title.SetLabel(
+            "Standalone Notes" if self._shows_standalone_notes() else "Notes"
+        )
         self.btn_add_tag.Enable(editable)
         self.tag_input.SetEditable(editable)
         self._tag_input_frame.set_active_style(editable)
@@ -1294,18 +1339,8 @@ class NotesPanel(wx.Panel):
             self.tag_input.ChangeValue("")
 
         if not has_item or self._current_item is None or self._current_item.id is None:
-            self._notes = []
-            self._active_note_index = -1
-            self._note_dirty = False
             self._member_collection_ids = set()
-            self.note_list.set_notes([], -1, "Select an item to view its notes.")
-            self.note_editor.ChangeValue("")
-            self.note_editor.SetEditable(False)
-            self.note_editor.SetHint("Select an item to view or edit notes...")
-            self._note_editor_frame.set_active_style(False)
-            self.note_status.SetLabel("")
-            self.btn_save_note.Enable(False)
-            self.btn_del_note.Enable(False)
+            self._reload_notes(select_index=0)
             self._render_item_tags()
             self.refresh_collections()
             self._update_tab_badges()
@@ -1315,6 +1350,9 @@ class NotesPanel(wx.Panel):
         self._render_item_tags()
         self.refresh_collections()
         self._update_tab_badges()
+
+    def _shows_standalone_notes(self) -> bool:
+        return self._current_item is None and not self._no_item_hint
 
     def _update_tab_badges(self) -> None:
         if self._current_item is None:
@@ -1342,8 +1380,12 @@ class NotesPanel(wx.Panel):
             else "No tags yet. Type below and press Enter."
         )
         self.item_tag_cloud.set_tags(
-            list(self._current_item.tags), editable, empty_msg
+            list(self._current_item.tags), editable, empty_msg, self.repo.get_tag_colors()
         )
+
+    def refresh_tag_colors(self) -> None:
+        """Repaint the tags after a tag got another colour."""
+        self._render_item_tags()
 
     def refresh_collections(self) -> None:
         """Reload collection checklist to reflect newly added/renamed collections."""
@@ -1373,15 +1415,19 @@ class NotesPanel(wx.Panel):
         self._update_tab_badges()
 
     def _note_preview(self, content: str) -> str:
-        first_line = content.splitlines()[0].strip() if content.strip() else ""
+        text = plain_text(content).strip()
+        first_line = text.splitlines()[0].strip() if text else ""
         if not first_line:
             return "(Empty note)"
         return first_line[:60] + ("..." if len(first_line) > 60 else "")
 
     def _reload_notes(self, select_index: int = 0) -> None:
-        if self._current_item is None or self._current_item.id is None:
-            return
-        self._notes = self.repo.list_notes(self._current_item.id)
+        if self._current_item is not None and self._current_item.id is not None:
+            self._notes = self.repo.list_notes(self._current_item.id)
+        elif self._shows_standalone_notes():
+            self._notes = self.repo.list_standalone_notes()
+        else:
+            self._notes = []
         previews = [self._note_preview(n.content) for n in self._notes]
 
         if self._notes:
@@ -1390,28 +1436,32 @@ class NotesPanel(wx.Panel):
             self.note_list.set_notes(previews, idx, "")
             self.note_editor.ChangeValue(self._notes[idx].content)
             self.note_editor.SetEditable(not self._read_only)
-            self.note_editor.SetHint("Write your note here...")
             self._note_editor_frame.set_active_style(not self._read_only)
-            self.btn_save_note.Enable(not self._read_only)
-            self.btn_del_note.Enable(not self._read_only)
+            self._enable_note_buttons(not self._read_only)
         else:
             self._active_note_index = -1
-            empty_msg = (
-                "No notes on this item."
-                if self._read_only
-                else "No notes yet. Click '+ Note' to add one."
-            )
+            if self._current_item is None:
+                empty_msg = self._no_item_hint or (
+                    "Select an item to see its notes, or click '+ Note' "
+                    "to write one that belongs to no item."
+                )
+            elif self._read_only:
+                empty_msg = "No notes on this item."
+            else:
+                empty_msg = "No notes yet. Click '+ Note' to add one."
             self.note_list.set_notes([], -1, empty_msg)
             self.note_editor.ChangeValue("")
             self.note_editor.SetEditable(False)
-            self.note_editor.SetHint(empty_msg)
             self._note_editor_frame.set_active_style(False)
-            self.btn_save_note.Enable(False)
-            self.btn_del_note.Enable(False)
+            self._enable_note_buttons(False)
 
         self._note_dirty = False
         self.note_status.SetLabel("Read-only (Trash)" if self._read_only else "")
         self._update_tab_badges()
+
+    def _enable_note_buttons(self, enable: bool) -> None:
+        for button in (self.btn_save_note, self.btn_del_note, *self._format_buttons):
+            button.Enable(enable)
 
     def _save_active_note(self, reload_list: bool = True) -> None:
         if self._read_only or not self._note_dirty:
@@ -1420,9 +1470,11 @@ class NotesPanel(wx.Panel):
         if not (0 <= idx < len(self._notes)):
             return
         note = self._notes[idx]
-        note.content = self.note_editor.GetValue()
-        self.repo.update_note(note)
+        content = self.note_editor.GetValue()
         self._note_dirty = False
+        if content != note.content:  # else typing was undone again
+            note.content = content
+            self.repo.update_note(note)
         self.note_status.SetLabel("Saved")
         if reload_list:
             self.note_list.update_preview(idx, self._note_preview(note.content))
@@ -1436,26 +1488,28 @@ class NotesPanel(wx.Panel):
             self.note_editor.ChangeValue(self._notes[new_idx].content)
             self.note_editor.SetEditable(not self._read_only)
             self._note_editor_frame.set_active_style(not self._read_only)
-            self.btn_save_note.Enable(not self._read_only)
-            self.btn_del_note.Enable(not self._read_only)
+            self._enable_note_buttons(not self._read_only)
             self._note_dirty = False
             self.note_status.SetLabel("Read-only (Trash)" if self._read_only else "")
 
     def _on_note_text_changed(self, _event: wx.Event) -> None:
-        if self._read_only:
+        if self._read_only or self.note_editor.is_loading():
             return
         if 0 <= self._active_note_index < len(self._notes):
             self._note_dirty = True
             self.note_status.SetLabel("Unsaved changes...")
 
     def _on_add_note(self, _event: wx.Event) -> None:
-        if self._read_only:
-            return
-        if self._current_item is None or self._current_item.id is None:
+        self.add_note()
+
+    def add_note(self) -> None:
+        """Start a new note on the item, or a standalone one if none is selected."""
+        if self._read_only or (self._current_item is None and self._no_item_hint):
             return
         self._save_active_note(reload_list=True)
         new_index = len(self._notes)
-        self.repo.add_note(Note(item_id=self._current_item.id, content="New note"))
+        item_id = self._current_item.id if self._current_item is not None else None
+        self.repo.add_note(Note(item_id=item_id, content="New note"))
         self._reload_notes(select_index=new_index)
         self.note_editor.SetFocus()
         self.note_editor.SelectAll()

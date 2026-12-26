@@ -2,7 +2,9 @@ from app.models import ITEM_TYPES, Attachment, Collection, Creator, Item, Note
 
 
 def test_item_types():
-    assert set(ITEM_TYPES) == {"journalArticle", "book", "webpage", "thesis"}
+    assert set(ITEM_TYPES) == {
+        "journalArticle", "book", "webpage", "thesis", "conferencePaper", "bookSection",
+    }
 
 
 def test_item_defaults():

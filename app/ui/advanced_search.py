@@ -191,11 +191,16 @@ class AdvancedSearchDialog(wx.Dialog):
         clear_btn = wx.Button(self, label="Clear All")
         clear_btn.Bind(wx.EVT_BUTTON, self._on_clear)
 
+        save_btn = wx.Button(self, wx.ID_SAVE, "Save Search...")
+        save_btn.SetToolTip("Search and keep this search in the sidebar")
+        save_btn.Bind(wx.EVT_BUTTON, lambda _e: self.EndModal(wx.ID_SAVE))
+
         cancel_btn = wx.Button(self, wx.ID_CANCEL, "Cancel")
         search_btn = wx.Button(self, wx.ID_OK, "Search")
         search_btn.SetDefault()
 
         btn_row.Add(clear_btn, 0)
+        btn_row.Add(save_btn, 0, wx.LEFT, 8)
         btn_row.AddStretchSpacer(1)
         btn_row.Add(cancel_btn, 0, wx.RIGHT, 8)
         btn_row.Add(search_btn, 0)

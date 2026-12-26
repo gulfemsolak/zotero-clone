@@ -530,7 +530,8 @@ class PhoneBridgeServer:
                 "error": f"'{raw_code.strip()}' is not a valid ISBN or DOI.",
             }
         try:
-            item = metadata.fetch(value)
+            # A PubMed id is only recognised with its prefix.
+            item = metadata.fetch(f"PMID:{value}" if kind == "pmid" else value)
         except metadata.MetadataError as exc:
             return HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)}
 

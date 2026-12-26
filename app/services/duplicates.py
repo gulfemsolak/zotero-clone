@@ -99,6 +99,7 @@ def merge_items(keep_id: int, remove_id: int, repo) -> Item:
     - Every empty text field of the kept item is filled from the other item.
     - Creators are copied only if the kept item has none.
     - Tags are combined without repeats.
+    - Relations of the other item are copied to the kept one.
     - Notes and attachments of the other item move to the kept one (an
       attachment whose file the kept item already has is not added twice).
     The removed item goes to the trash, so its fields can still be seen or
@@ -120,6 +121,9 @@ def merge_items(keep_id: int, remove_id: int, repo) -> Item:
 
     repo.update_item(keep)
     _move_notes_and_attachments(remove_id, keep_id, repo)
+    for related in repo.list_related(remove_id):
+        if related.id != keep_id:
+            repo.add_relation(keep_id, related.id)
     repo.delete_item(remove_id)
     return keep
 

@@ -26,7 +26,7 @@ def test_fills_an_empty_library(repo):
     added = load_demo_library(repo)
     items = repo.list_items()
     assert added == len(items) >= 12
-    assert {i.item_type for i in items} == {"journalArticle", "book", "webpage", "thesis"}
+    assert {i.item_type for i in items} >= {"journalArticle", "book", "webpage", "thesis"}
     assert [c.name for c in repo.list_collections()] == [name for name, _, _ in DEMO_COLLECTIONS]
     assert "python" in repo.list_tags()
 

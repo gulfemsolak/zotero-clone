@@ -11,7 +11,7 @@ import pytest
 
 from app.models import CREATOR_ROLES, Creator, Item
 from app.services import bibtex
-from app.services.bibliography import BOOK, JOURNAL_ARTICLE, THESIS, WEB_PAGE
+from app.services.bibliography import BOOK, CONFERENCE_PAPER, JOURNAL_ARTICLE, THESIS, WEB_PAGE
 from app.services.bibtex import export_bibtex, import_bibtex, latex_decode, latex_escape
 
 
@@ -200,7 +200,7 @@ def test_import_multiple_entries_and_unknown_types():
         "@techreport{b, title={Report}, institution={Lab}}\n"
         "@unknowntype{c, title={U}, url={https://u.org}}"
     )
-    assert [i.item_type for i in items] == [JOURNAL_ARTICLE, BOOK, WEB_PAGE]
+    assert [i.item_type for i in items] == [CONFERENCE_PAPER, BOOK, WEB_PAGE]
     assert items[0].publication == "Proc. X" and items[1].publisher == "Lab"
 
 
@@ -353,3 +353,14 @@ def test_import_then_save_through_repository():
         repo.add_item(item)
     assert len(repo.list_items()) == 4
     assert export_bibtex(repo.list_items()) == export_bibtex(make_items())
+
+
+def test_conference_papers_and_chapters_round_trip():
+    items = [
+        Item("conferencePaper", "Paper", [Creator("Smith", "Jane")], "2017", "Proc. X", pages="1-9"),
+        Item("bookSection", "Chapter", [Creator("Smith", "Jane"), Creator("Kaya", "Ali", "editor")],
+             "2016", "Big Book", publisher="Springer"),
+    ]
+    text = export_bibtex(items)
+    assert "@inproceedings{" in text and "@incollection{" in text and "booktitle = {Proc. X}" in text
+    assert import_bibtex(text) == items

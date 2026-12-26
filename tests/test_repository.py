@@ -1,9 +1,11 @@
 import inspect
+import sqlite3
+from pathlib import Path
 
 import pytest
 
 from app.db import fake_repository, repository
-from app.models import Attachment, Collection, Creator, Item, Note
+from app.models import Attachment, Collection, Creator, Item, Note, SavedSearch
 from app.db.repository import ITEM_COLUMNS
 
 # Every test that takes `repo` runs twice: once on the in-memory fake and
@@ -353,6 +355,7 @@ def test_items_table_has_a_column_for_every_item_field():
     from dataclasses import fields
 
     model_fields = {f.name for f in fields(Item)} - {"creators", "tags", "id"}
+    model_fields -= {"date_added"}  # has a column too, but only add_item writes it
     assert set(ITEM_COLUMNS) == model_fields
 
 
@@ -365,3 +368,230 @@ def test_data_survives_reconnect(tmp_path):
     assert repository.get_item(item_id).tags == ["saved"]
     assert repository.list_notes(item_id)[0].content == "on disk"
     repository.connect(":memory:")
+
+
+# --- Version 2: new functions --------------------------------------------------
+
+
+def test_date_added_is_set_and_never_changes(repo):
+    item = make_item()
+    item_id = repo.add_item(item)
+    added = repo.get_item(item_id).date_added
+    assert added and item.date_added == added
+    repo.update_item(Item("book", "Other", id=item_id, date_added="1999-01-01"))
+    assert repo.get_item(item_id).date_added == added
+
+
+def test_move_collection(repo):
+    a = repo.add_collection(Collection("A"))
+    b = repo.add_collection(Collection("B", parent_id=a))
+    c = repo.add_collection(Collection("C", parent_id=b))
+    repo.move_collection(b, None)
+    assert {x.id: x.parent_id for x in repo.list_collections()} == {a: None, b: None, c: b}
+    repo.move_collection(a, c)
+    assert {x.id: x.parent_id for x in repo.list_collections()} == {a: c, b: None, c: b}
+
+
+def test_move_collection_rejects_loops_and_missing(repo):
+    a = repo.add_collection(Collection("A"))
+    b = repo.add_collection(Collection("B", parent_id=a))
+    for target in (a, b):
+        with pytest.raises(ValueError):
+            repo.move_collection(a, target)
+    for args in ((99, None), (a, 99)):
+        with pytest.raises(KeyError):
+            repo.move_collection(*args)
+
+
+def test_tag_colors_ignore_case(repo):
+    repo.set_tag_color("Şiir", "#C0392B")
+    repo.set_tag_color("şiir", "#2471A3")
+    assert repo.get_tag_colors() == {"siir": "#2471A3"}
+    repo.set_tag_color("ŞİİR", None)
+    assert repo.get_tag_colors() == {}
+
+
+def test_saved_searches(repo):
+    search = SavedSearch("Recent", "year:>2020", "book")
+    search_id = repo.add_saved_search(search)
+    assert repo.list_saved_searches() == [SavedSearch("Recent", "year:>2020", "book", search_id)]
+    search.name = "New"
+    repo.update_saved_search(search)
+    assert repo.list_saved_searches()[0].name == "New"
+    repo.delete_saved_search(search_id)
+    assert repo.list_saved_searches() == []
+    with pytest.raises(KeyError):
+        repo.delete_saved_search(search_id)
+    with pytest.raises(KeyError):
+        repo.update_saved_search(search)
+
+
+def test_relations_work_both_ways(repo):
+    a, b, c = (repo.add_item(make_item(t)) for t in "abc")
+    repo.add_relation(b, a)
+    repo.add_relation(a, b)
+    repo.add_relation(a, c)
+    assert [i.id for i in repo.list_related(a)] == [b, c]
+    assert [i.id for i in repo.list_related(b)] == [a]
+    repo.delete_item(b)
+    assert [i.id for i in repo.list_related(a)] == [c]
+    repo.permanently_delete_item(b)
+    repo.remove_relation(c, a)
+    assert repo.list_related(a) == []
+    with pytest.raises(ValueError):
+        repo.add_relation(a, a)
+    with pytest.raises(KeyError):
+        repo.add_relation(a, 99)
+
+
+def test_standalone_notes(repo):
+    item_id = repo.add_item(make_item())
+    repo.add_note(Note(item_id, "on item"))
+    note = Note(None, "alone")
+    repo.add_note(note)
+    assert repo.list_standalone_notes() == [note]
+    note.content = "changed"
+    repo.update_note(note)
+    assert repo.list_standalone_notes()[0].content == "changed"
+    repo.delete_item(item_id)
+    repo.empty_trash()
+    assert len(repo.list_standalone_notes()) == 1
+
+
+def test_attachment_text_search(repo):
+    a, b = repo.add_item(make_item("a")), repo.add_item(make_item("b"))
+    first = repo.add_attachment(Attachment(a, "a.pdf"))
+    second = repo.add_attachment(Attachment(b, "b.pdf"))
+    assert [x.id for x in repo.list_attachments_without_text()] == [first, second]
+    repo.set_attachment_text(first, "İstanbul'da  yapay\nsinir ağları 100%")
+    repo.set_attachment_text(second, "")
+    assert repo.list_attachments_without_text() == []
+    assert repo.find_items_by_attachment_text("ISTANBUL") == {a}
+    assert repo.find_items_by_attachment_text("yapay sinir aglari") == {a}
+    assert repo.find_items_by_attachment_text("100%") == {a}
+    assert repo.find_items_by_attachment_text(" ") == set()
+    repo.delete_attachment(first)
+    assert repo.find_items_by_attachment_text("istanbul") == set()
+
+
+# --- Undo ----------------------------------------------------------------------
+
+
+def full_state(repo):
+    items = repo.list_items() + repo.list_trash()
+    return (
+        [(i, i.date_added) for i in items],
+        [i.id for i in repo.list_trash()],
+        repo.list_collections(),
+        [[i.id for i in repo.list_items(collection_id=c.id)] for c in repo.list_collections()],
+        [repo.list_notes(i.id) for i in items], repo.list_standalone_notes(),
+        [repo.list_attachments(i.id) for i in items],
+        [[r.id for r in repo.list_related(i.id)] for i in items],
+        repo.list_saved_searches(), repo.get_tag_colors(), repo.list_tags(),
+    )
+
+
+def test_undo_and_redo_every_kind_of_change(repo):
+    repo.seed_sample_data()
+    a, b = [i.id for i in repo.list_items()][:2]
+    repo.add_relation(a, b)
+    col = repo.list_collections()[0].id
+    note = Note(None, "it's a \"note\"\nşğı")
+    repo.clear_undo()
+
+    def edit():
+        item = repo.get_item(a)
+        item.title, item.tags, item.creators = "O'Neil", ["new", "x"], [Creator("Öz", "Ş.")]
+        repo.update_item(item)
+
+    def delete_for_good():
+        repo.delete_item(a)
+        repo.delete_item(b)
+        repo.empty_trash()
+
+    steps = [
+        lambda: repo.add_item(make_item(tags=["t"], creators=[Creator("X")])),
+        edit,
+        lambda: repo.delete_item(a),
+        lambda: repo.restore_item(a),
+        lambda: repo.add_note(note),
+        lambda: repo.set_tag_color("new", "#112233"),
+        lambda: repo.add_saved_search(SavedSearch("s", "q")),
+        lambda: repo.move_collection(repo.add_collection(Collection("Z")), col),
+        lambda: repo.delete_collection(col),
+        lambda: repo.delete_attachment(repo.add_attachment(Attachment(b, "z.pdf"))),
+        delete_for_good,
+        lambda: repo.permanently_delete_item(repo.list_items()[0].id),
+    ]
+    states = [full_state(repo)]
+    for number, step in enumerate(steps):
+        step()
+        repo.finish_undo_step(str(number))
+        states.append(full_state(repo))
+    # The attachment step changes nothing in the fake (it compares states).
+    labels = []
+    while (label := repo.undo()) is not None:
+        labels.append(int(label))
+        assert full_state(repo) == states[int(label)]
+    assert labels == sorted(labels, reverse=True) and len(labels) >= len(steps) - 1
+    for number in reversed(labels):
+        assert repo.redo() == str(number)
+        assert full_state(repo) == states[number + 1]
+    assert repo.redo() is None
+
+
+def test_new_change_drops_redo_and_nothing_makes_no_step(repo):
+    repo.clear_undo()
+    assert repo.undo() is None
+    repo.add_item(make_item("one"))
+    assert repo.finish_undo_step("Add")
+    assert not repo.finish_undo_step("Nothing")
+    assert repo.undo_labels() == ("Add", None)
+    assert repo.undo() == "Add"
+    assert repo.undo_labels() == (None, "Add")
+    repo.add_item(make_item("two"))
+    repo.finish_undo_step("Add two")
+    assert repo.redo() is None
+    assert repo.undo() == "Add two"
+    assert repo.list_items() == []
+
+
+def test_clear_undo_forgets_history(repo):
+    repo.clear_undo()
+    repo.add_item(make_item())
+    repo.finish_undo_step("Add")
+    repo.clear_undo()
+    assert repo.undo() is None
+    assert len(repo.list_items()) == 1
+
+
+# --- Upgrading an old database ---------------------------------------------------
+
+
+def test_version_1_database_is_upgraded_and_backed_up(tmp_path):
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript((Path(__file__).parent / "fixtures" / "schema_v1.sql").read_text("utf-8"))
+    old.executescript(
+        "INSERT INTO items (item_type, title, date_added, date_modified)"
+        " VALUES ('book', 'Old', '2026-12-20T10:00:00', '2026-12-20T10:00:00');"
+        "INSERT INTO notes (id, item_id, content) VALUES (7, 1, 'kept');"
+        "PRAGMA user_version = 1;"
+    )
+    old.close()
+    try:
+        for _ in range(2):  # the second time there is nothing left to do
+            repository.connect(str(path))
+            [item] = repository.list_items()
+            assert (item.title, item.date_added) == ("Old", "2026-12-20T10:00:00")
+            assert repository.list_notes(1) == [Note(1, "kept", 7)]
+        assert repository.add_note(Note(None, "alone")) == 8
+        repository.add_saved_search(SavedSearch("s", "q"))
+        repository.permanently_delete_item(1)
+        assert repository.list_notes(1) == []
+    finally:
+        repository.connect(":memory:")
+    backup = sqlite3.connect(tmp_path / "old.db.v1.bak")
+    assert backup.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert backup.execute("SELECT content FROM notes").fetchall() == [("kept",)]
+    backup.close()

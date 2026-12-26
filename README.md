@@ -8,20 +8,22 @@
 
 **Core**
 - 3-pane main window: collections tree / item list / item detail
-- Add, edit and delete items of 4 types: journal article, book, web page, thesis
-- Nested collections
-- Tags
-- Search and filter
-- Bibliography output in APA and IEEE styles
-- BibTeX import and export
+- Add, edit and delete items of 6 types: journal article, book, web page, thesis, conference paper, book section
+- Nested collections that can be moved into each other
+- Tags, with colours
+- Search and filter, also inside attached PDFs; saved searches
+- Bibliography output in APA, MLA, Chicago, Harvard and IEEE styles
+- BibTeX and RIS import and export
+- Undo and redo
 
 **Highlights**
-- Auto-fill an item from a DOI or ISBN
+- Auto-fill an item from a DOI, ISBN, arXiv id or PubMed id
 - Scan a book's ISBN barcode with a phone
 - Drag and drop a PDF to create an item
 - Duplicate detection
 - Trash with restore
-- Notes
+- Notes with formatting, also notes that belong to no item
+- Related items
 
 **Out of scope:** sync, user accounts, browser connector, Word plugin.
 
@@ -30,9 +32,9 @@
 - Python 3.12
 - wxPython (desktop UI)
 - SQLite via `sqlite3` (database)
-- requests (Crossref and OpenLibrary APIs)
+- requests (Crossref, OpenLibrary, arXiv and PubMed APIs)
 - bibtexparser (BibTeX)
-- pypdf (PDF metadata)
+- pypdf (PDF metadata and text)
 - qrcode and zxing-cpp (QR code and barcode reading for Phone Scan)
 - pytest (tests)
 
@@ -53,7 +55,7 @@ zotero-clone/
 ├── app/
 │   ├── __init__.py
 │   ├── main.py               # entry point; chooses fake or real repository
-│   ├── models.py             # shared dataclasses: Item, Creator, Collection, Note, Attachment
+│   ├── models.py             # shared dataclasses: Item, Creator, Collection, Note, Attachment, SavedSearch
 │   ├── db/
 │   │   ├── __init__.py
 │   │   ├── repository.py     # the database contract; real SQLite implementation (Task 1)
@@ -168,7 +170,7 @@ self.notes_panel.save_pending_note()
 
 - `app/main.py` starts the `wx.App` and opens `MainWindow(repo)`.
 - `app/ui/main_window.py` implements the 3-pane layout (menu bar, toolbar, center item list, context menus, add/delete/restore flow) and wires Task 3 (`CollectionSidebarPanel`, `NotesPanel`) and Task 5 (`add_item_by_identifier`, `PdfDropTarget`, `import_pdfs_with_progress`, `show_duplicates`, `open_item_pdf`).
-- `app/ui/item_form.py` implements `ItemFormPanel` with dynamic fields per item type (`journalArticle`, `book`, `webpage`, `thesis`), creator rows, validation, save, and revert.
+- `app/ui/item_form.py` implements `ItemFormPanel` with dynamic fields per item type (`journalArticle`, `book`, `webpage`, `thesis`, `conferencePaper`, `bookSection`), creator rows, validation, save, and revert.
 
 - `CollectionSidebarPanel` provides search, item-type filtering, the nested collection tree (`My Library`, `Unfiled Items`, `Trash`), context menus, and the tag selector; it calls `on_items_changed(items, in_trash)` whenever the active filter changes.
 - Items dragged from the item list can be dropped on the tree (`app/ui/item_drag.py`): on a collection to add them to it, on `Trash` to delete them, and from the trash on `My Library` to restore them. The sidebar calls `on_items_dropped(action, item_ids, collection_id)` and the main window makes the change.
@@ -179,9 +181,10 @@ self.notes_panel.save_pending_note()
 
 ### Task 4 – Bibliography & BibTeX
 
-- `app/services/bibliography.py`: `format_apa(item) -> str` and `format_ieee(item) -> str` return one plain-text reference; `format_bibliography(items, style="apa" | "ieee")` returns a whole list (APA sorted alphabetically, IEEE numbered `[1]`, `[2]`, …).
+- `app/services/bibliography.py`: `format_apa(item) -> str` and `format_ieee(item) -> str` return one plain-text reference; `format_reference(item, style)` does so for every style in `STYLES` (`apa`, `mla`, `chicago`, `harvard`, `ieee`); `format_bibliography(items, style)` returns a whole list (sorted alphabetically, IEEE numbered `[1]`, `[2]`, …).
+- `app/services/ris.py`: `import_ris(text)` and `export_ris(items)` do the same for RIS files as the BibTeX functions below.
 - `app/services/bibtex.py`: `import_bibtex(text) -> list[Item]` returns new items (`id=None`; the caller saves them through `repo`), and `export_bibtex(items) -> str` returns BibTeX text.
-- Type mapping: `@article` ↔ `journalArticle`, `@book` ↔ `book`, `@misc`/`@online` ↔ `webpage`, `@phdthesis`/`@mastersthesis` ↔ `thesis`. `item_type` is normalised, so `Journal Article` or `journal_article` also work.
+- Type mapping: `@article` ↔ `journalArticle`, `@book` ↔ `book`, `@misc`/`@online` ↔ `webpage`, `@phdthesis`/`@mastersthesis` ↔ `thesis`, `@inproceedings` ↔ `conferencePaper`, `@incollection` ↔ `bookSection`. `item_type` is normalised, so `Journal Article` or `journal_article` also work.
 - Missing authors, dates, DOI, pages, publisher or university never raise: the APA/IEEE fallbacks are used (`(n.d.)`, title in the author position, URL instead of DOI, `[Untitled]`).
 - Read and write `.bib` files with `encoding="utf-8"`. Turkish characters are kept as they are, LaTeX escapes (`{\c{S}}`, `\&`, …) are decoded on import, and duplicate citation keys get `a`, `b`, … suffixes.
 - Works with bibtexparser 1.x and 2.x, and falls back to a built-in parser if the package is missing.
@@ -195,6 +198,14 @@ self.notes_panel.save_pending_note()
 - `seed_sample_data()` still replaces all data with 8 fixed items: the tests rely on that state, so use it only in tests and standalone UI previews, not in `main.py`.
 - `tests/test_repository.py` runs the same contract tests on the fake and the real repository, so the two always behave the same.
 - Search text: `list_items(search=...)` ignores case, Turkish i forms and accent marks, so "istanbul" finds "İstanbul" and "sahin" finds "Şahin". Any other search should use the same rule: `fold_for_search()` / `text_matches()` from `app/db/text_search.py`.
+
+### Undo, notes, PDF text and saved searches
+
+- **Undo:** the main window wraps `repo` in `UndoableRepository` (`app/ui/undo.py`). Everything one click changes becomes one step; pass the window's `self.repo` on, never the module, or the change cannot be undone. A new repository function that changes data also needs a name in `CHANGE_LABELS`. The history ends when the app closes and after a permanent delete; until then the files of removed PDFs are kept.
+- **Notes:** a note without formatting is stored as plain text, a formatted one as simple HTML (`app/services/note_format.py`). Use `plain_text(note.content)` to show or search a note. `Note.item_id` is `None` for a standalone note.
+- **PDF text:** `app/services/fulltext.py` reads the first 100 pages of each PDF in a background thread after a refresh, and the text is stored in the database. Scanned PDFs have no text, so only their metadata is found. `fulltext:word` searches only the PDFs.
+- **Saved searches** keep the query, the tags and the item type, and always search the whole library.
+- **Database version:** `repository.py` upgrades an older `data/zotero.db` when it is opened and first copies it to `data/zotero.db.v1.bak`.
 
 ## 8. Team rules
 

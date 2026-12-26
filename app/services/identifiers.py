@@ -1,4 +1,4 @@
-"""Recognise DOIs and ISBNs in text typed by the user or found in a PDF.
+"""Recognise DOIs, ISBNs, arXiv ids and PubMed ids in text typed by the user or found in a PDF.
 
 No network and no wx here: these are pure string functions, so they are easy
 to test and the dialog can call them on every keystroke.
@@ -22,8 +22,20 @@ DOI_PREFIXES = ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/",
 TRAILING_PUNCTUATION = ".,;:'\""
 
 
+# New arXiv ids look like 1706.03762 (year, month, number), those from before
+# April 2007 like hep-th/9901001. "v2" at the end is the version.
+ARXIV_ID_PATTERN = re.compile(
+    r"(\d{2}(?:0[1-9]|1[0-2])\.\d{4,5}|[a-z][a-z-]*(?:\.[a-z]{2})?/\d{7})(?:v\d+)?", re.IGNORECASE)
+ARXIV_PREFIX = re.compile(
+    r"(?:arxiv:\s*|(?:https?://)?(?:www\.)?arxiv\.org/(?:abs|pdf)/)", re.IGNORECASE)
+# A bare number is not enough for a PubMed id: it could be anything, for
+# example an ISBN that is still being typed.
+PMID_PATTERN = re.compile(
+    r"(?:pmid:?\s*|(?:https?://)?pubmed\.ncbi\.nlm\.nih\.gov/)(\d{1,8})/?", re.IGNORECASE)
+
+
 def detect_identifier(text: str) -> tuple[str | None, str]:
-    """Return ("doi", doi), ("isbn", isbn13) or (None, "") for the given text.
+    """Return ("doi", doi), ("isbn", isbn13), ("arxiv", id), ("pmid", id) or (None, "").
 
     DOIs are returned in lowercase (DOIs are case-insensitive), ISBN-10s are
     converted to ISBN-13 so that the same book always has the same value.
@@ -34,7 +46,20 @@ def detect_identifier(text: str) -> tuple[str | None, str]:
     isbn = normalize_isbn(text)
     if isbn:
         return "isbn", isbn
+    arxiv_id = normalize_arxiv_id(text)
+    if arxiv_id:
+        return "arxiv", arxiv_id
+    pmid = PMID_PATTERN.fullmatch(text.strip())
+    if pmid:
+        return "pmid", pmid.group(1)
     return None, ""
+
+
+def normalize_arxiv_id(text: str) -> str:
+    """Return the arXiv id without its version if the whole text is one, else ""."""
+    value = ARXIV_PREFIX.sub("", text.strip(), count=1)
+    match = ARXIV_ID_PATTERN.fullmatch(re.sub(r"\.pdf$", "", value, flags=re.IGNORECASE))
+    return match.group(1) if match else ""
 
 
 def normalize_doi(text: str) -> str:

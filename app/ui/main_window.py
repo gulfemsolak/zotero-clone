@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -9,8 +10,8 @@ import unicodedata
 import wx
 
 from app.models import ITEM_TYPES, Item
-from app.services import bibtex
-from app.services.bibliography import format_bibliography
+from app.services import bibtex, fulltext, ris
+from app.services.bibliography import STYLES, format_bibliography
 from app.services.duplicates import extract_year
 from app.ui.advanced_search import AdvancedSearchDialog
 from app.ui.cite_panel import CitePanel
@@ -22,6 +23,9 @@ from app.ui.collection_tree import (
 from app.ui.item_drag import ACTION_COLLECT, ACTION_RESTORE, ACTION_TRASH, drag_items
 from app.ui.item_form import ITEM_TYPE_LABELS, ItemFormPanel
 from app.ui.notes_panel import NotesPanel
+from app.ui.related_panel import RelatedPanel
+from app.ui.tag_colors import color_of_first
+from app.ui.undo import UndoableRepository
 from app.ui.task5 import (
     PdfDropTarget,
     add_item_by_identifier,
@@ -38,6 +42,10 @@ from app.services.attachments import (
     empty_trash_with_files,
     permanently_delete_item_with_files,
 )
+
+DELETE_LABEL = "Move to &Trash"
+DELETE_FOREVER_LABEL = "Delete &Permanently..."
+
 
 def format_creators_short(item: Item) -> str:
     """Format creators compactly for the center item list."""
@@ -63,6 +71,7 @@ _SORT_SUBMENU_LABELS: tuple[tuple[str, str], ...] = (
     ("ASC (A–Z)", "DESC (Z–A)"),          # Type
     ("ASC (A–Z)", "DESC (Z–A)"),          # Publication
     ("No PDF First", "PDF First"),        # File
+    ("ASC (Old–New)", "DESC (New–Old)"),  # Date Added
 )
 
 
@@ -139,6 +148,8 @@ def _get_type_colors(item_type: str, mode: str) -> tuple[wx.Colour, wx.Colour]:
             "book": (wx.Colour(29, 49, 74), wx.Colour(124, 178, 245)),
             "webpage": (wx.Colour(70, 52, 23), wx.Colour(240, 185, 91)),
             "thesis": (wx.Colour(54, 35, 71), wx.Colour(198, 155, 240)),
+            "conferencePaper": (wx.Colour(74, 36, 48), wx.Colour(245, 150, 172)),
+            "bookSection": (wx.Colour(20, 58, 66), wx.Colour(110, 205, 220)),
         }
     else:
         mapping = {
@@ -146,6 +157,8 @@ def _get_type_colors(item_type: str, mode: str) -> tuple[wx.Colour, wx.Colour]:
             "book": (wx.Colour(229, 238, 249), wx.Colour(37, 83, 138)),
             "webpage": (wx.Colour(250, 240, 218), wx.Colour(150, 90, 16)),
             "thesis": (wx.Colour(241, 232, 248), wx.Colour(107, 58, 145)),
+            "conferencePaper": (wx.Colour(252, 232, 238), wx.Colour(160, 40, 78)),
+            "bookSection": (wx.Colour(224, 243, 246), wx.Colour(14, 100, 112)),
         }
     return mapping.get(item_type, mapping["journalArticle"])
 
@@ -280,6 +293,18 @@ def _make_list_icon(
                 gc.StrokeLine(4.4, 7.6, 4.4, 12.2)
                 gc.StrokeLine(4.4, 12.2, 11.6, 12.2)
                 gc.StrokeLine(11.6, 7.6, 11.6, 12.2)
+
+            elif kind == "conferencePaper":  # a projection screen
+                gc.DrawRoundedRectangle(1.8, 2.2, 12.4, 7.6, 1.5)
+                gc.StrokeLine(8.0, 9.8, 8.0, 11.8)
+                gc.StrokeLine(4.6, 13.8, 8.0, 11.8)
+                gc.StrokeLine(11.4, 13.8, 8.0, 11.8)
+
+            elif kind == "bookSection":  # a book with one part marked
+                gc.DrawRoundedRectangle(2.2, 2.0, 11.6, 12.0, 2.0)
+                gc.StrokeLine(5.2, 2.2, 5.2, 13.8)
+                gc.SetBrush(wx.Brush(fg))
+                gc.DrawRectangle(7.4, 5.6, 4.0, 4.6)
 
         del gc
     finally:
@@ -624,7 +649,7 @@ class MainWindow(wx.Frame):
 
     def __init__(self, repo: Any) -> None:
         super().__init__(None, title="Zotero Clone", size=(1280, 760))
-        self.repo = repo
+        self.repo = UndoableRepository(repo)
         self._raw_items: list[Item] = []
         self._items: list[Item] = []
         self._pdf_item_ids: set[int] = set()
@@ -634,7 +659,7 @@ class MainWindow(wx.Frame):
         self._selected_item_id: int | None = None
         self._sort_col: int | None = None
         self._sort_desc: bool = False
-        self._column_titles = ("Title", "Creator", "Year", "Type", "Publication", "File")
+        self._column_titles = ("Title", "Creator", "Year", "Type", "Publication", "File", "Date Added")
         self._suppress_selection_events: bool = False
         self._theme_mode: str = "light"
         self._font_scale: int = 0
@@ -642,6 +667,9 @@ class MainWindow(wx.Frame):
         self._type_icons: dict[str, int] = {}
         self._type_tag_icons: dict[str, int] = {}
         self._icon_pdf: int = -1
+        self._indexing = False  # a thread is reading PDFs for the search
+        self._closing = False
+        self._skipped_attachment_ids: set[int] = set()  # their file is missing
         self._icon_add_pdf: int = -1
 
         self.SetBackgroundColour(self._palette["bg"])
@@ -653,11 +681,15 @@ class MainWindow(wx.Frame):
         self.apply_theme(self._theme_mode)
         self.Bind(wx.EVT_CLOSE, self._on_close)
         self.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
+        note_editor = self.notes_panel.note_editor
+        note_editor.Bind(wx.EVT_SET_FOCUS, self._on_note_editor_focus)
+        note_editor.Bind(wx.EVT_KILL_FOCUS, self._on_note_editor_focus)
 
         # Initial load
         self.sidebar.refresh()
         self.notes_panel.refresh_collections()
         self.Centre()
+        wx.CallAfter(self._index_pdfs)
 
     # --- UI construction ---------------------------------------------------
 
@@ -672,7 +704,10 @@ class MainWindow(wx.Frame):
             self.Bind(wx.EVT_MENU, lambda _e, t=item_type: self._create_new_item(t), mi)
         file_menu.AppendSubMenu(new_sub, "&New Item")
 
-        add_id_mi = file_menu.Append(wx.ID_ANY, "Add Item by &DOI / ISBN...\tCtrl+Shift+I")
+        new_note_mi = file_menu.Append(wx.ID_ANY, "New &Standalone Note\tCtrl+Shift+O")
+        self.Bind(wx.EVT_MENU, self._on_new_standalone_note, new_note_mi)
+
+        add_id_mi = file_menu.Append(wx.ID_ANY, "Add Item by &Identifier (DOI, ISBN, arXiv, PMID)...\tCtrl+Shift+I")
         self.Bind(wx.EVT_MENU, self._on_add_by_identifier, add_id_mi)
 
         phone_scan_mi = file_menu.Append(wx.ID_ANY, "Scan Book &Barcode with Phone...")
@@ -688,6 +723,12 @@ class MainWindow(wx.Frame):
         export_bib_mi = file_menu.Append(wx.ID_ANY, "&Export BibTeX...")
         self.Bind(wx.EVT_MENU, self._on_export_bibtex, export_bib_mi)
 
+        import_ris_mi = file_menu.Append(wx.ID_ANY, "Import &RIS...")
+        self.Bind(wx.EVT_MENU, self._on_import_ris, import_ris_mi)
+
+        export_ris_mi = file_menu.Append(wx.ID_ANY, "Export RI&S...")
+        self.Bind(wx.EVT_MENU, self._on_export_ris, export_ris_mi)
+
         file_menu.AppendSeparator()
         exit_mi = file_menu.Append(wx.ID_EXIT, "E&xit\tCtrl+Q")
         self.Bind(wx.EVT_MENU, lambda _e: self.Close(), exit_mi)
@@ -695,20 +736,31 @@ class MainWindow(wx.Frame):
 
         # Edit menu
         edit_menu = wx.Menu()
+        self._undo_mi = edit_menu.Append(wx.ID_ANY, "&Undo\tCtrl+Z")
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_undo(), self._undo_mi)
+        self._redo_mi = edit_menu.Append(wx.ID_ANY, "&Redo\tCtrl+Y")
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_undo(redo=True), self._redo_mi)
+        self._edit_menu = edit_menu
+        self.Bind(wx.EVT_MENU_OPEN, self._on_edit_menu_open)
+
+        edit_menu.AppendSeparator()
         find_mi = edit_menu.Append(wx.ID_FIND, "&Search Library...\tCtrl+F")
         self.Bind(wx.EVT_MENU, lambda _e: self._focus_top_search(), find_mi)
 
         adv_find_mi = edit_menu.Append(wx.ID_ANY, "&Advanced Search...\tCtrl+Shift+F")
         self.Bind(wx.EVT_MENU, self._on_advanced_search, adv_find_mi)
 
+        save_search_mi = edit_menu.Append(wx.ID_ANY, "Sa&ve Search...\tCtrl+Shift+S")
+        self.Bind(wx.EVT_MENU, lambda _e: self._save_search(), save_search_mi)
+
         edit_menu.AppendSeparator()
-        self._delete_mi = edit_menu.Append(wx.ID_ANY, "Move to &Trash\tDel")
+        self._delete_mi = edit_menu.Append(wx.ID_ANY, DELETE_LABEL + "\tDel")
         self.Bind(wx.EVT_MENU, self._on_delete_selected, self._delete_mi)
 
         self._restore_mi = edit_menu.Append(wx.ID_ANY, "&Restore from Trash")
         self.Bind(wx.EVT_MENU, self._on_restore_selected, self._restore_mi)
 
-        self._perm_delete_mi = edit_menu.Append(wx.ID_ANY, "Delete &Permanently...\tShift+Del")
+        self._perm_delete_mi = edit_menu.Append(wx.ID_ANY, DELETE_FOREVER_LABEL + "\tShift+Del")
         self.Bind(wx.EVT_MENU, self._on_permanent_delete_selected, self._perm_delete_mi)
 
         empty_trash_mi = edit_menu.Append(wx.ID_ANY, "&Empty Trash...")
@@ -744,10 +796,11 @@ class MainWindow(wx.Frame):
 
         tools_menu.AppendSeparator()
         bib_menu = wx.Menu()
-        bib_apa_mi = bib_menu.Append(wx.ID_ANY, "&APA")
-        bib_ieee_mi = bib_menu.Append(wx.ID_ANY, "&IEEE")
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("apa"), bib_apa_mi)
-        self.Bind(wx.EVT_MENU, lambda _e: self._on_create_bibliography("ieee"), bib_ieee_mi)
+        for style, style_name in STYLES.items():
+            style_mi = bib_menu.Append(wx.ID_ANY, style_name)
+            self.Bind(
+                wx.EVT_MENU, lambda _e, s=style: self._on_create_bibliography(s), style_mi
+            )
         self._bib_sub_mi = tools_menu.AppendSubMenu(
             bib_menu, "Create &Bibliography from Selection"
         )
@@ -800,7 +853,7 @@ class MainWindow(wx.Frame):
             min_height=32,
             bold=True,
         )
-        self._doi_btn.SetToolTip("Add item automatically by DOI or ISBN")
+        self._doi_btn.SetToolTip("Add item automatically by DOI, ISBN, arXiv id or PubMed id")
 
         self._phone_scan_btn = _ActionChip(
             self._top_bar,
@@ -989,6 +1042,7 @@ class MainWindow(wx.Frame):
             on_items_changed=self.update_item_list,
             show_search_controls=False,
             on_items_dropped=self._on_items_dropped,
+            on_tag_colors_changed=self._on_tag_colors_changed,
         )
 
         # Center pane (Warm background + Rounded card holding header & item list)
@@ -1054,6 +1108,7 @@ class MainWindow(wx.Frame):
         self.item_list.InsertColumn(3, "Type", width=120)
         self.item_list.InsertColumn(4, "Publication", width=105)
         self.item_list.InsertColumn(5, "File", width=64)
+        self.item_list.InsertColumn(6, "Date Added", width=100)
 
         self.item_list.Bind(wx.EVT_LIST_ITEM_SELECTED, self._on_item_selected)
         self.item_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._on_item_deselected)
@@ -1086,14 +1141,14 @@ class MainWindow(wx.Frame):
         center_outer.Add(self._center_card, 1, wx.EXPAND | wx.TOP | wx.BOTTOM, 8)
         self._center_panel.SetSizer(center_outer)
 
-        # Right pane (Single-row 5-tab bar: Info | Notes | Tags | Collections | Cite)
+        # Right pane (Single-row tab bar: Info | Notes | Tags | Collections | Related | Cite)
         self._right_panel = wx.Panel(self._inner_splitter)
         self._right_panel.SetBackgroundColour(p["bg"])
         right_sizer = wx.BoxSizer(wx.VERTICAL)
 
         self._right_tab_bar = _RightTabBar(
             self._right_panel,
-            ["Info", "Notes", "Tags", "Collections", "Cite"],
+            ["Info", "Notes", "Tags", "Collections", "Related", "Cite"],
             p,
             on_change=self._on_right_tab_changed,
         )
@@ -1135,6 +1190,10 @@ class MainWindow(wx.Frame):
             on_copied=self.SetStatusText,
         )
         self._right_notebook.AddPage(self.cite_panel, "Cite")
+        self.related_panel = RelatedPanel(
+            self._right_notebook, self.repo, on_open_item=self._show_item
+        )
+        self._right_notebook.AddPage(self.related_panel, "Related")
 
         right_sizer.Add(self._right_notebook, 1, wx.EXPAND)
         self._right_panel.SetSizer(right_sizer)
@@ -1180,6 +1239,7 @@ class MainWindow(wx.Frame):
         self.item_form.apply_theme(mode)
         self.notes_panel.apply_theme(mode)
         self.cite_panel.apply_theme(mode)
+        self.related_panel.apply_palette(p)
         self.Refresh()
 
     def _select_right_tab(self, index: int) -> None:
@@ -1190,9 +1250,9 @@ class MainWindow(wx.Frame):
         if index == 0:
             self.notes_panel.save_pending_note()
             self._right_notebook.SetSelection(0)
-        elif index == 4:
+        elif index in (4, 5):
             self.notes_panel.save_pending_note()
-            self._right_notebook.SetSelection(2)
+            self._right_notebook.SetSelection(3 if index == 4 else 2)
         else:
             self._right_notebook.SetSelection(1)
             self.notes_panel.select_tab(index - 1)
@@ -1371,13 +1431,14 @@ class MainWindow(wx.Frame):
             self._selected_item_id = select_item_id
         self.sidebar.refresh()
         self.notes_panel.refresh_collections()
+        self._index_pdfs()
 
     def update_item_list(self, items: list[Item], in_trash: bool = False) -> None:
         """Populate the center list from sidebar filter results."""
         if (
             not hasattr(self, "item_list")
             or not hasattr(self, "notes_panel")
-            or not hasattr(self, "cite_panel")
+            or not hasattr(self, "related_panel")
         ):
             return
         self._raw_items = list(items)
@@ -1400,6 +1461,7 @@ class MainWindow(wx.Frame):
         self.item_list.Freeze()
         try:
             self.item_list.DeleteAllItems()
+            tag_colors = self.repo.get_tag_colors()
 
             for idx, item in enumerate(self._items):
                 type_icon = self._type_icons.get(item.item_type, -1)
@@ -1429,6 +1491,11 @@ class MainWindow(wx.Frame):
                 else:
                     self.item_list.SetItem(row, 5, "—")
 
+                self.item_list.SetItem(row, 6, item.date_added[:10])
+                colour = color_of_first(item.tags, tag_colors)
+                if colour is not None:
+                    self.item_list.SetItemTextColour(row, colour)
+
                 if item.id is not None:
                     self.item_list.SetItemData(row, item.id)
                     if item.id == prev_id:
@@ -1448,11 +1515,13 @@ class MainWindow(wx.Frame):
                 self.item_form.set_item(selected_item, read_only=self._in_trash)
                 self.notes_panel.set_item(selected_item, read_only=self._in_trash)
                 self.cite_panel.set_items([selected_item], in_trash=self._in_trash)
+                self.related_panel.set_item(selected_item, read_only=self._in_trash)
         elif not self._keep_form:
             self._selected_item_id = None
             self.item_form.set_item(None)
             self.notes_panel.set_item(None)
             self.cite_panel.set_items([], in_trash=self._in_trash)
+            self.related_panel.set_item(None)
 
         self._update_action_states()
 
@@ -1485,6 +1554,8 @@ class MainWindow(wx.Frame):
         if col == 4:  # Publication
             pub = item.publication or item.publisher or item.university or ""
             return _tr_sort_key(pub)
+        if col == 6:  # Date Added
+            return item.date_added or None
         # col == 5: File (PDF attached vs none)
         return 1 if (item.id is not None and item.id in self._pdf_item_ids) else 0
 
@@ -1572,7 +1643,7 @@ class MainWindow(wx.Frame):
         col = event.GetColumn()
         if col < 0 or col >= len(self._column_titles):
             return
-        default_desc = col in (2, 5)
+        default_desc = col in (2, 5, 6)
         if self._sort_col != col:
             self._set_sort(col, default_desc)
         elif self._sort_desc == default_desc:
@@ -1645,6 +1716,7 @@ class MainWindow(wx.Frame):
             self.cite_panel.set_items(
                 [item] if item is not None else [], in_trash=self._in_trash
             )
+            self.related_panel.set_item(item, read_only=self._in_trash)
         else:
             self._selected_item_id = None
             self.item_form.set_item(None)
@@ -1652,7 +1724,10 @@ class MainWindow(wx.Frame):
                 self.item_form.set_empty_message(
                     f"{count} items selected. Use Cite tab, Tools menu, or right-click."
                 )
-            self.notes_panel.set_item(None)
+            self.notes_panel.set_item(
+                None, no_item_hint="Select a single item to see its notes." if count else ""
+            )
+            self.related_panel.set_item(None)
             self.cite_panel.set_items(
                 self._get_selected_row_items() if count > 1 else [],
                 in_trash=self._in_trash,
@@ -1709,8 +1784,9 @@ class MainWindow(wx.Frame):
         draft = Item(item_type=item_type, title="")
         self._selected_item_id = None
         self.item_form.set_item(draft, read_only=False)
-        self.notes_panel.set_item(None)
+        self.notes_panel.set_item(None, no_item_hint="Save the new item first.")
         self.cite_panel.set_items([], in_trash=False)
+        self.related_panel.set_item(None)
         self._select_right_tab(0)
         self.item_form.focus_title()
 
@@ -1830,18 +1906,13 @@ class MainWindow(wx.Frame):
                 menu.AppendSeparator()
             else:
                 bib_sub = wx.Menu()
-                mi_bib_apa = bib_sub.Append(wx.ID_ANY, "APA")
-                mi_bib_ieee = bib_sub.Append(wx.ID_ANY, "IEEE")
-                menu.Bind(
-                    wx.EVT_MENU,
-                    lambda _e: self._on_create_bibliography("apa"),
-                    id=mi_bib_apa.GetId(),
-                )
-                menu.Bind(
-                    wx.EVT_MENU,
-                    lambda _e: self._on_create_bibliography("ieee"),
-                    id=mi_bib_ieee.GetId(),
-                )
+                for style, style_name in STYLES.items():
+                    mi_style = bib_sub.Append(wx.ID_ANY, style_name)
+                    menu.Bind(
+                        wx.EVT_MENU,
+                        lambda _e, s=style: self._on_create_bibliography(s),
+                        id=mi_style.GetId(),
+                    )
                 menu.AppendSubMenu(bib_sub, "Create Bibliography from Selection")
                 menu.AppendSeparator()
 
@@ -1894,6 +1965,12 @@ class MainWindow(wx.Frame):
             )
             mi_exp = menu.Append(wx.ID_ANY, exp_label)
             menu.Bind(wx.EVT_MENU, self._on_export_selected_bibtex, id=mi_exp.GetId())
+            mi_ris = menu.Append(wx.ID_ANY, exp_label.replace("BibTeX", "RIS"))
+            menu.Bind(
+                wx.EVT_MENU,
+                lambda _e: self._export_ris(self._get_selected_items(), "selected_items.ris"),
+                id=mi_ris.GetId(),
+            )
             menu.AppendSeparator()
 
             del_label = (
@@ -2042,6 +2119,197 @@ class MainWindow(wx.Frame):
                         self,
                     )
 
+    def _on_import_ris(self, _event: wx.CommandEvent) -> None:
+        with wx.FileDialog(
+            self,
+            "Import RIS",
+            wildcard="RIS files (*.ris;*.txt)|*.ris;*.txt",
+            style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST,
+        ) as dlg:
+            if dlg.ShowModal() == wx.ID_OK:
+                self._import_ris_file(dlg.GetPath())
+
+    def _import_ris_file(self, path: str) -> None:
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError as exc:
+            wx.MessageBox(
+                f"Failed to import RIS file:\n{exc}", "Import Error", wx.OK | wx.ICON_ERROR, self
+            )
+            return
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("latin-1")
+        items = ris.import_ris(text)
+        if not items:
+            wx.MessageBox(
+                "No entries found in the selected RIS file.",
+                "Import RIS",
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
+            return
+        for item in items:
+            self.repo.add_item(item)
+        self._refresh_keeping_edits(self._selected_item_id)
+        self.SetStatusText(f"Imported {len(items)} item(s) from RIS.")
+
+    def _on_export_ris(self, _event: wx.CommandEvent) -> None:
+        if self._in_trash:
+            wx.MessageBox(
+                "Cannot export items from Trash. Switch to Library or a collection first.",
+                "Export RIS",
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
+            return
+        self._export_ris(self._items, "library.ris")
+
+    def _export_ris(self, items: list[Item], file_name: str) -> None:
+        with wx.FileDialog(
+            self,
+            "Export RIS",
+            defaultFile=file_name,
+            wildcard="RIS files (*.ris)|*.ris",
+            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+        ) as dlg:
+            if dlg.ShowModal() != wx.ID_OK:
+                return
+            path = dlg.GetPath()
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(ris.export_ris(items))
+        except OSError as exc:
+            wx.MessageBox(
+                f"Failed to export RIS file:\n{exc}", "Export Error", wx.OK | wx.ICON_ERROR, self
+            )
+            return
+        self.SetStatusText(f"Exported {len(items)} item(s) to RIS.")
+
+    def _on_note_editor_focus(self, event: wx.FocusEvent) -> None:
+        """Del must delete text, not the item, while a note is being written.
+
+        Native text fields get the key before the menu does; this one does not.
+        """
+        typing = event.GetEventType() == wx.wxEVT_SET_FOCUS
+        self._delete_mi.SetItemLabel(DELETE_LABEL + ("" if typing else "\tDel"))
+        self._perm_delete_mi.SetItemLabel(
+            DELETE_FOREVER_LABEL + ("" if typing else "\tShift+Del")
+        )
+        event.Skip()
+
+    # --- Undo --------------------------------------------------------------
+
+    def _on_edit_menu_open(self, event: wx.MenuEvent) -> None:
+        if event.GetMenu() is self._edit_menu:
+            undo_label, redo_label = self.repo.undo_labels()
+            self._undo_mi.SetItemLabel(f"&Undo {undo_label or ''}".rstrip() + "\tCtrl+Z")
+            self._redo_mi.SetItemLabel(f"&Redo {redo_label or ''}".rstrip() + "\tCtrl+Y")
+        event.Skip()
+
+    def _on_undo(self, redo: bool = False) -> None:
+        """Undo typing in the focused field, or else the last change to the library."""
+        field = wx.Window.FindFocus()
+        if hasattr(field, "CanUndo") and field.IsEditable():
+            if field.CanRedo() if redo else field.CanUndo():
+                field.Redo() if redo else field.Undo()
+                return
+        word = "redo" if redo else "undo"
+        if self.item_form.is_editing():
+            self.SetStatusText(f"Save or cancel the open form before you {word}.")
+            return
+        self.notes_panel.save_pending_note()
+        label = self.repo.redo() if redo else self.repo.undo()
+        if label is None:
+            self.SetStatusText(f"Nothing to {word}.")
+            return
+        self.refresh()
+        self.SetStatusText(f"{'Redone' if redo else 'Undone'}: {label}")
+
+    # --- Searching inside PDFs -----------------------------------------------
+
+    def _index_pdfs(self) -> None:
+        """Read the text of new PDFs in the background, for the search."""
+        if not self or self._indexing or self._closing:
+            return
+        waiting = [
+            (a.id, a.file_path)
+            for a in fulltext.pending_attachments(self.repo)
+            if a.id not in self._skipped_attachment_ids
+        ]
+        if not waiting:
+            return
+        self._indexing = True
+
+        def in_main_thread(function: Callable[..., None], *args: Any) -> None:
+            if not self._closing and wx.GetApp() is not None:
+                wx.CallAfter(function, *args)
+
+        def read_all() -> None:
+            for attachment_id, path in waiting:
+                if self._closing:
+                    return
+                # The database belongs to the main thread.
+                in_main_thread(self._store_pdf_text, attachment_id, fulltext.extract_text(path))
+            in_main_thread(self._on_pdfs_indexed)
+
+        threading.Thread(target=read_all, daemon=True).start()
+
+    def _store_pdf_text(self, attachment_id: int, text: str | None) -> None:
+        if not self:
+            return
+        if text is None:
+            self._skipped_attachment_ids.add(attachment_id)
+            return
+        try:
+            self.repo.set_attachment_text(attachment_id, text)
+        except KeyError:  # removed while its PDF was read
+            pass
+
+    def _on_pdfs_indexed(self) -> None:
+        if not self:
+            return
+        self._indexing = False
+        self._index_pdfs()  # PDFs that were added in the meantime
+        searching = self._top_search.GetValue().strip() or self.repo.list_saved_searches()
+        if searching and not self._indexing and not self.notes_panel.is_editing_note():
+            if self.item_form.is_editing():
+                self._refresh_around_form()
+            elif self.item_list.GetSelectedItemCount() <= 1:
+                self.refresh()
+
+    # --- Related items, tag colours, saved searches, standalone notes --------
+
+    def _show_item(self, item_id: int) -> None:
+        """Select an item, leaving the current collection and search if needed."""
+        if self.item_form.is_editing():
+            self.SetStatusText("Save or cancel the open form first.")
+            return
+        if self._in_trash or all(item.id != item_id for item in self._items):
+            self._top_search.SetValue("")
+            self.sidebar.show_whole_library()
+            self.sidebar.set_external_search("")
+            self._set_top_type(*TYPE_CHOICES[0])
+        self.refresh(select_item_id=item_id)
+
+    def _on_tag_colors_changed(self) -> None:
+        self._populate_item_rows(reload_selected=False)
+        self.notes_panel.refresh_tag_colors()
+
+    def _save_search(self) -> None:
+        self.sidebar.save_current_search(self._top_search.GetValue(), self._selected_type)
+
+    def _on_new_standalone_note(self, _event: wx.CommandEvent) -> None:
+        if self.item_form.is_editing():
+            self.SetStatusText("Save or cancel the open form first.")
+            return
+        self._select_items([])
+        self.notes_panel.set_item(None)
+        self._select_right_tab(1)
+        self.notes_panel.add_note()
+
     # --- Lifecycle ---------------------------------------------------------
 
     def _on_close(self, event: wx.CloseEvent) -> None:
@@ -2049,6 +2317,9 @@ class MainWindow(wx.Frame):
         if dlg:
             dlg.Close()
         self.notes_panel.save_pending_note()
+        self._closing = True
+        self.repo.close_step()
+        self.repo.delete_unused_files()
         event.Skip()
 
     def _get_selected_items(self) -> list[Item]:
@@ -2074,7 +2345,7 @@ class MainWindow(wx.Frame):
             finally:
                 wx.TheClipboard.Close()
             self.SetStatusText(
-                f"Copied {style.upper()} bibliography for {len(items)} item(s) to clipboard."
+                f"Copied {STYLES[style]} bibliography for {len(items)} item(s) to clipboard."
             )
         else:
             self.SetStatusText("Could not open clipboard. Please try again.")
@@ -2084,10 +2355,14 @@ class MainWindow(wx.Frame):
     def _on_advanced_search(self, _event: wx.CommandEvent) -> None:
         current = self._top_search.GetValue()
         with AdvancedSearchDialog(self, initial_query=current) as dlg:
-            if dlg.ShowModal() == wx.ID_OK:
-                query = dlg.get_query()
-                self._top_search.SetValue(query)
-                self._on_top_search_changed(query)
+            answer = dlg.ShowModal()
+            if answer not in (wx.ID_OK, wx.ID_SAVE):
+                return
+            query = dlg.get_query()
+        self._top_search.SetValue(query)
+        self._on_top_search_changed(query)
+        if answer == wx.ID_SAVE:
+            self._save_search()
 
 
     def _on_char_hook(self, event: wx.KeyEvent) -> None:
@@ -2130,6 +2405,7 @@ class MainWindow(wx.Frame):
             self.item_form,
             self.notes_panel,
             self.cite_panel,
+            self.related_panel.list,
         ):
             font = widget.GetFont()
             font.SetPointSize(target_size)

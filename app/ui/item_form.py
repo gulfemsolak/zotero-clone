@@ -17,6 +17,8 @@ ITEM_TYPE_LABELS: dict[str, str] = {
     "book": "Book",
     "webpage": "Web Page",
     "thesis": "Thesis",
+    "conferencePaper": "Conference Paper",
+    "bookSection": "Book Section",
 }
 
 # Fields visible for each item type (title, creators, date, abstract, extra are always shown).
@@ -25,6 +27,18 @@ TYPE_FIELDS: dict[str, set[str]] = {
     "book": {"publisher", "place", "isbn", "pages", "url"},
     "webpage": {"publication", "url", "access_date"},
     "thesis": {"university", "thesis_type", "place", "pages", "url"},
+    "conferencePaper": {
+        "publication", "volume", "pages", "publisher", "place", "doi", "isbn", "url",
+    },
+    "bookSection": {
+        "publication", "volume", "pages", "publisher", "place", "doi", "isbn", "url",
+    },
+}
+
+# What the "publication" field holds for the types where it has its own name.
+PUBLICATION_LABELS: dict[str, str] = {
+    "conferencePaper": "Proceedings",
+    "bookSection": "Book Title",
 }
 
 ALL_OPTIONAL_FIELDS: tuple[tuple[str, str], ...] = (
@@ -130,6 +144,16 @@ def _get_type_badge_colors(
                 wx.Colour(198, 155, 240),
                 wx.Colour(81, 52, 107),
             ),
+            "conferencePaper": (
+                wx.Colour(74, 36, 48),
+                wx.Colour(245, 150, 172),
+                wx.Colour(110, 54, 72),
+            ),
+            "bookSection": (
+                wx.Colour(20, 58, 66),
+                wx.Colour(110, 205, 220),
+                wx.Colour(32, 88, 99),
+            ),
         }
     else:
         styles = {
@@ -152,6 +176,16 @@ def _get_type_badge_colors(
                 wx.Colour(241, 232, 248),
                 wx.Colour(107, 58, 145),
                 wx.Colour(217, 195, 236),
+            ),
+            "conferencePaper": (
+                wx.Colour(252, 232, 238),
+                wx.Colour(160, 40, 78),
+                wx.Colour(240, 199, 212),
+            ),
+            "bookSection": (
+                wx.Colour(224, 243, 246),
+                wx.Colour(14, 100, 112),
+                wx.Colour(184, 222, 228),
             ),
         }
     return styles.get(item_type, styles["journalArticle"])
@@ -220,6 +254,17 @@ def _draw_mini_icon(
         gc.DrawRoundedRectangle(x + s * 0.16, y + s * 0.12, s * 0.68, s * 0.76, 1.5)
         gc.StrokeLine(x + s * 0.34, y + s * 0.14, x + s * 0.34, y + s * 0.86)
         gc.StrokeLine(x + s * 0.46, y + s * 0.36, x + s * 0.72, y + s * 0.36)
+
+    elif kind == "conferencePaper":
+        gc.DrawRoundedRectangle(x + s * 0.12, y + s * 0.14, s * 0.76, s * 0.48, 1.5)
+        gc.StrokeLine(x + s * 0.50, y + s * 0.62, x + s * 0.50, y + s * 0.76)
+        gc.StrokeLine(x + s * 0.28, y + s * 0.88, x + s * 0.50, y + s * 0.76)
+        gc.StrokeLine(x + s * 0.72, y + s * 0.88, x + s * 0.50, y + s * 0.76)
+
+    elif kind == "bookSection":
+        gc.DrawRoundedRectangle(x + s * 0.16, y + s * 0.12, s * 0.68, s * 0.76, 1.5)
+        gc.StrokeLine(x + s * 0.34, y + s * 0.14, x + s * 0.34, y + s * 0.86)
+        gc.DrawRectangle(x + s * 0.48, y + s * 0.34, s * 0.22, s * 0.30)
 
     elif kind == "webpage":
         gc.DrawEllipse(x + s * 0.14, y + s * 0.14, s * 0.72, s * 0.72)
@@ -1616,6 +1661,8 @@ class ItemFormPanel(wx.ScrolledWindow):
             lbl.Show(show)
             ctrl.Show(show)
             self._field_rows[field_name].Show(show)
+            if field_name == "publication":
+                lbl.SetLabel(PUBLICATION_LABELS.get(item_type, "Publication / Website"))
         self._form_panel.Layout()
         self.Layout()
         self.FitInside()
