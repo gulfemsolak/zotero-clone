@@ -949,4 +949,4 @@ if __name__ == "__main__":
     panel = CitePanel(frame, on_copied=lambda msg: print(f"[Clipboard] {msg}"))
     panel.set_items([demo_items[0]])
     frame.Show()
-    app.MainLoop()
+    app.MainLoop()

@@ -571,4 +571,4 @@ def open_phone_scanner(
     dlg = PhoneScannerDialog(parent, repo, on_added=on_added, theme_mode=theme_mode)
     parent._phone_scanner_dlg = dlg
     dlg.Show()
-    return dlg
+    return dlg

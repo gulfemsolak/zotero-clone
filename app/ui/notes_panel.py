@@ -1616,4 +1616,4 @@ if __name__ == "__main__":
 
     picker.Bind(wx.EVT_CHOICE, _on_pick)
     frame.Show()
-    app.MainLoop()
+    app.MainLoop()

@@ -2493,4 +2493,4 @@ class MainWindow(wx.Frame):
                         "Export Error",
                         wx.OK | wx.ICON_ERROR,
                         self,
-                    )
+                    )

@@ -1847,4 +1847,4 @@ class ItemFormPanel(wx.ScrolledWindow):
             fresh = self.repo.get_item(self._current_item.id)
             self.set_item(fresh, read_only=self._read_only)
         else:
-            self.set_item(None)
+            self.set_item(None)
